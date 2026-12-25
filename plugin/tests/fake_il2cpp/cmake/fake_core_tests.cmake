@@ -1,0 +1,9 @@
+gkm_add_fake_il2cpp_test(loc_fake_core_hooks
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_core_hooks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/mirror/hooks/mirror_state.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/mirror/hooks/text_hooks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/mirror/hooks/master_hooks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/mirror/hooks/font_hooks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/mirror/hooks/spacing_hooks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/mirror/hooks/texture_hooks.cpp"
+)

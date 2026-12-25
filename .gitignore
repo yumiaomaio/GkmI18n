@@ -1,0 +1,32 @@
+# Build outputs
+build/
+dist/
+Release/
+Debug/
+out/
+x64/
+**/build/
+**/dist/
+**/Release/
+**/Debug/
+*.pdb
+*.lib
+*.exp
+*.exe
+*.log
+*.zip
+*.zip.sha256
+*.7z
+*.dll
+
+# IDE & local tooling
+.vs/
+.vscode/
+.idea/
+.clangd
+CMakeSettings.json
+*.suo
+*.user
+*.userOS
+__pycache__/
+*.pyc
