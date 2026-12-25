@@ -1,5 +1,5 @@
 /**
- * @file il2cpp_api.cpp
+ * @file api.cpp
  * @brief Injectable IL2CPP runtime export table and metadata lookup helpers.
  *
  * Key Mechanisms:

@@ -104,7 +104,7 @@ struct OverlayVfs::ZipState {
             initialized = false;
         }
         if (file) {
-            std::fclose(file);
+            (void)std::fclose(file);
             file = nullptr;
         }
     }

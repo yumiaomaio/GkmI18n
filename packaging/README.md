@@ -22,24 +22,25 @@ gkms-localization/
 ## 使用方法
 
 ```powershell
-# 1. 构建 Release DLL 并打包（自动查找 plugin/ 或同级 ../GkmI18n_internal/）
-python packaging\pack.py --version 2.0.0
+# 1. 使用当天日期版本号（YYYY.MM.DD）构建 Release DLL 并打包
+python packaging\pack.py
 
-# 2. 构建、运行全部 CTest、打包，并自动把 version/urls/sha256 写入 manifest.json
-python packaging\pack.py --version 2.0.0 --with-tests --update-manifest
+# 2. 指定版本号（如当天第二次热修 2026.12.25.1）、跑完 CTest 并自动更新 manifest.json
+python packaging\pack.py --version 2026.12.25.1 --with-tests --update-manifest
 
 # 3. 复用已编译好的 gkms-localization.dll 与 plugin.json，仅重新打包
-python packaging\pack.py --version 2.0.0 --skip-build
+python packaging\pack.py --skip-build
 
 # 4. 从同级私有开发仓 ../GkmI18n_internal 同步公开源码到 plugin/ 及 abi.h 到 sdk/
-python packaging\pack.py --sync-source --skip-build --version 2.0.0
+python packaging\pack.py --sync-source --skip-build
 ```
 
 ## 常用参数
 
 | 参数 | 说明 |
 | --- | --- |
-| `--version <ver>` | 发布版本号（如 `2.0.0`），会写入 `plugin.json`、zip 文件名及 `manifest.json` |
+| `--version <ver>` | 发布版本号（默认当天 `YYYY.MM.DD`，同日热修可用 `YYYY.MM.DD.1`），写入 `plugin.json`、zip 文件名及 `manifest.json` |
+| `--tag <tag>` | GitHub Release tag 名（默认与 `--version` 相同，与 GkmSuite 一致） |
 | `--source-dir <dir>` | 手动指定插件源码目录（默认优先 `GkmI18n/plugin/`，其次 `../GkmI18n_internal/`） |
 | `--sdk-include-dir <dir>` | 手动指定包含 `gkm_plugin/abi.h` 的目录 |
 | `--nlohmann-include-dir <dir>` | 手动指定包含 `nlohmann/json.hpp` 的目录 |

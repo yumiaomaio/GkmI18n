@@ -20,7 +20,6 @@
 #include "shell/host/hook_bridge.hpp"
 #include "shell/il2cpp/api.hpp"
 #include "shell/il2cpp/managed.hpp"
-#include "shell/host/runtime.hpp"
 
 #include <cctype>
 #include <cstdint>

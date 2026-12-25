@@ -145,9 +145,26 @@ std::string JoinUrl(std::string_view base, std::string_view suffix) {
     return result;
 }
 
+bool StartsWithAsciiIgnoreCase(std::string_view text, std::string_view prefix) noexcept {
+    if (text.size() < prefix.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        const auto a = static_cast<unsigned char>(text[i]);
+        const auto b = static_cast<unsigned char>(prefix[i]);
+        const unsigned char la = (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a - 'A' + 'a') : a;
+        const unsigned char lb = (b >= 'A' && b <= 'Z') ? static_cast<unsigned char>(b - 'A' + 'a') : b;
+        if (la != lb) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool IsHttpUrl(std::string_view url) noexcept {
-    const std::string lower = TextUtil::AsciiToLower(TextUtil::TrimAscii(url));
-    return lower.starts_with("http://") || lower.starts_with("https://");
+    const std::string_view trimmed = TextUtil::TrimAscii(url);
+    return StartsWithAsciiIgnoreCase(trimmed, "http://") ||
+           StartsWithAsciiIgnoreCase(trimmed, "https://");
 }
 
 std::string TruncateUtf8(std::string_view input, size_t maxBytes) {

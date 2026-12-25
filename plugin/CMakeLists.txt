@@ -123,7 +123,12 @@ else()
     )
 endif()
 
-set(GKM_LOCALIZATION_VERSION "2.0.0" CACHE STRING "Plugin package version string")
+set(GKM_LOCALIZATION_VERSION "" CACHE STRING "Plugin package version string (YYYY.MM.DD; empty = current build date)")
+if(NOT GKM_LOCALIZATION_VERSION)
+    string(TIMESTAMP GKM_LOCALIZATION_EFFECTIVE_VERSION "%Y.%m.%d")
+else()
+    set(GKM_LOCALIZATION_EFFECTIVE_VERSION "${GKM_LOCALIZATION_VERSION}")
+endif()
 set(GKM_LOCALIZATION_MANIFEST_URL
     "https://raw.githubusercontent.com/yumiaomaio/GkmI18n/main/manifest.json"
     CACHE STRING "Default remote manifest.json URL for plugin self-updates"

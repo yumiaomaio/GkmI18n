@@ -1,5 +1,5 @@
 /**
- * @file mirror_hooks_entry.cpp
+ * @file mirror_entry.cpp
  * @brief Registry storage for mirror lifecycle callbacks.
  */
 

@@ -203,7 +203,7 @@ namespace GakumasLocal::Local {
             if (origContents.empty()) continue;
             const auto translatedContents = SplitByTags(transValue);
             if (origContents.size() == translatedContents.size()) {
-                for (const auto& [orig, trans] : std::ranges::views::zip(origContents, translatedContents)) {
+                for (auto&& [orig, trans] : std::ranges::views::zip(origContents, translatedContents)) {
                     appendsText.emplace(orig, trans);
                 }
             }

@@ -2,7 +2,7 @@
   "id": "gkms-localization",
   "name": "GkmI18n",
   "nameEn": "GkmI18n",
-  "version": "@GKM_LOCALIZATION_VERSION@",
+  "version": "@GKM_LOCALIZATION_EFFECTIVE_VERSION@",
   "abiVersion": 1,
   "entry": "gkms-localization.dll",
   "manifestUrl": "@GKM_LOCALIZATION_MANIFEST_URL@",

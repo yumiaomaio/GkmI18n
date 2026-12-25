@@ -227,22 +227,28 @@ void Confirm(
         }
         return;
     }
-    const std::string titleStr(title);
-    const std::string messageStr(message);
-    const std::string warningStr(warning);
-    const std::string okStr(okText);
-    const std::string cancelStr(cancelText);
-    host.confirm(
-        host.context,
-        titleStr.c_str(),
-        messageStr.c_str(),
-        warning.empty() ? nullptr : warningStr.c_str(),
-        okText.empty() ? nullptr : okStr.c_str(),
-        cancelText.empty() ? nullptr : cancelStr.c_str(),
-        onConfirm,
-        onDismiss,
-        userData
-    );
+    try {
+        const std::string titleStr(title);
+        const std::string messageStr(message);
+        const std::string warningStr(warning);
+        const std::string okStr(okText);
+        const std::string cancelStr(cancelText);
+        host.confirm(
+            host.context,
+            titleStr.c_str(),
+            messageStr.c_str(),
+            warning.empty() ? nullptr : warningStr.c_str(),
+            okText.empty() ? nullptr : okStr.c_str(),
+            cancelText.empty() ? nullptr : cancelStr.c_str(),
+            onConfirm,
+            onDismiss,
+            userData
+        );
+    } catch (...) {
+        if (onDismiss) {
+            onDismiss(userData);
+        }
+    }
 }
 
 bool SpawnWorker(std::function<void(std::stop_token)> task) {

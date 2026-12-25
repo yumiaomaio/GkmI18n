@@ -19,6 +19,7 @@ The single `gkms-localization/` wrapper directory works identically for:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import shutil
@@ -106,21 +107,35 @@ def resolve_source_dir(repo_root: Path, explicit: Path | None) -> Path:
     return find_first_dir("Plugin source", "CMakeLists.txt", candidates, explicit, "--source-dir")
 
 
-def resolve_sdk_include_dir(repo_root: Path, explicit: Path | None) -> Path:
-    candidates = (
-        repo_root / "sdk",
-        repo_root.parent.parent / "GkmCore" / "include",
-        repo_root.parent.parent / "GkmSuite" / "GkmCore" / "include",
-    )
+def resolve_sdk_include_dir(repo_root: Path, explicit: Path | None, *, prefer_upstream: bool = False) -> Path:
+    if prefer_upstream:
+        candidates = (
+            repo_root.parent.parent / "GkmCore" / "include",
+            repo_root.parent.parent / "GkmSuite" / "GkmCore" / "include",
+            repo_root / "sdk",
+        )
+    else:
+        candidates = (
+            repo_root / "sdk",
+            repo_root.parent.parent / "GkmCore" / "include",
+            repo_root.parent.parent / "GkmSuite" / "GkmCore" / "include",
+        )
     return find_first_dir("GkmPlugin SDK include", "gkm_plugin/abi.h", candidates, explicit, "--sdk-include-dir")
 
 
-def resolve_nlohmann_include_dir(repo_root: Path, explicit: Path | None) -> Path:
-    candidates = (
-        repo_root / "sdk" / "nlohmann" / "include",
-        repo_root.parent.parent / "GkmCore" / "deps" / "nlohmann" / "include",
-        repo_root.parent.parent / "GkmSuite" / "GkmCore" / "deps" / "nlohmann" / "include",
-    )
+def resolve_nlohmann_include_dir(repo_root: Path, explicit: Path | None, *, prefer_upstream: bool = False) -> Path:
+    if prefer_upstream:
+        candidates = (
+            repo_root.parent.parent / "GkmCore" / "deps" / "nlohmann" / "include",
+            repo_root.parent.parent / "GkmSuite" / "GkmCore" / "deps" / "nlohmann" / "include",
+            repo_root / "sdk" / "nlohmann" / "include",
+        )
+    else:
+        candidates = (
+            repo_root / "sdk" / "nlohmann" / "include",
+            repo_root.parent.parent / "GkmCore" / "deps" / "nlohmann" / "include",
+            repo_root.parent.parent / "GkmSuite" / "GkmCore" / "deps" / "nlohmann" / "include",
+        )
     return find_first_dir(
         "nlohmann/json include",
         "nlohmann/json.hpp",
@@ -156,15 +171,17 @@ def sync_public_source(
             shutil.copytree(src, dest_plugin / rel, ignore=ignore)
 
     # Mirror single-file public C ABI header and nlohmann/json header into sdk/
-    abi_src = sdk_include_dir / "gkm_plugin" / "abi.h"
-    abi_dst = repo_root / "sdk" / "gkm_plugin" / "abi.h"
+    abi_src = (sdk_include_dir / "gkm_plugin" / "abi.h").resolve()
+    abi_dst = (repo_root / "sdk" / "gkm_plugin" / "abi.h").resolve()
     abi_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(abi_src, abi_dst)
+    if abi_src != abi_dst:
+        shutil.copy2(abi_src, abi_dst)
 
-    json_src = nlohmann_include_dir / "nlohmann" / "json.hpp"
-    json_dst = repo_root / "sdk" / "nlohmann" / "include" / "nlohmann" / "json.hpp"
+    json_src = (nlohmann_include_dir / "nlohmann" / "json.hpp").resolve()
+    json_dst = (repo_root / "sdk" / "nlohmann" / "include" / "nlohmann" / "json.hpp").resolve()
     json_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(json_src, json_dst)
+    if json_src != json_dst:
+        shutil.copy2(json_src, json_dst)
 
     print(f"[sync] mirrored source -> {dest_plugin}")
     print(f"[sync] mirrored ABI header -> {abi_dst}")
@@ -280,7 +297,16 @@ def update_manifest_file(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build and package GkmI18n release archive.")
-    parser.add_argument("--version", required=True, help="Release version string (e.g. 2.0.0)")
+    parser.add_argument(
+        "--version",
+        default=dt.date.today().strftime("%Y.%m.%d"),
+        help="Release version string (default: YYYY.MM.DD; e.g. 2026.12.25 or 2026.12.25.1)",
+    )
+    parser.add_argument(
+        "--tag",
+        default=None,
+        help="GitHub Release tag name for manifest.json URL (default: same as --version)",
+    )
     parser.add_argument("--source-dir", type=Path, default=None, help="Plugin source directory")
     parser.add_argument("--build-dir", type=Path, default=None, help="CMake build directory")
     parser.add_argument("--sdk-include-dir", type=Path, default=None, help="Directory containing gkm_plugin/abi.h")
@@ -297,8 +323,10 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     dist_dir = repo_root / "packaging" / "dist"
 
-    sdk_include_dir = resolve_sdk_include_dir(repo_root, args.sdk_include_dir)
-    nlohmann_include_dir = resolve_nlohmann_include_dir(repo_root, args.nlohmann_include_dir)
+    sdk_include_dir = resolve_sdk_include_dir(repo_root, args.sdk_include_dir, prefer_upstream=args.sync_source)
+    nlohmann_include_dir = resolve_nlohmann_include_dir(
+        repo_root, args.nlohmann_include_dir, prefer_upstream=args.sync_source
+    )
 
     if args.sync_source:
         internal_src = args.source_dir if args.source_dir is not None else (repo_root.parent / "GkmI18n_internal")
@@ -338,7 +366,8 @@ def main() -> int:
     print(f"[pack] sha256  {sha256_hex}")
 
     if args.update_manifest:
-        primary_url = f"{args.homepage.rstrip('/')}/releases/download/v{args.version}/{zip_path.name}"
+        tag_name = args.tag if args.tag else args.version
+        primary_url = f"{args.homepage.rstrip('/')}/releases/download/{tag_name}/{zip_path.name}"
         urls = [primary_url, *args.mirror_url]
         update_manifest_file(repo_root / "manifest.json", args.version, sha256_hex, urls)
 

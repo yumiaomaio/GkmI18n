@@ -969,7 +969,7 @@ void Attach(const char* hookName, const MethodInfo* method, Fn detour, Fn& origi
 template <typename BindFn>
 void OptionalSource(const char* label, BindFn&& bind) {
     try {
-        bind();
+        std::forward<BindFn>(bind)();
     } catch (const std::exception& e) {
         engine_log::ErrorFmt("[Description] optional source path {} unavailable: {}", label, e.what());
     }

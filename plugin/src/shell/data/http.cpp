@@ -24,7 +24,7 @@ namespace GkmLocalization::Data::Http {
 namespace {
 
 constexpr uint64_t kDefaultTextMaxBytes = 4ull * 1024ull * 1024ull;
-constexpr size_t kChunkSize = 64u * 1024u;
+constexpr size_t kChunkSize = 64uz * 1024uz;
 
 class WinHttpHandle {
 public:
@@ -272,7 +272,7 @@ bool StreamBody(
     bool hasExpectedLength,
     std::stop_token stopToken,
     const ProgressCallback& onProgress,
-    SinkFn&& sink,
+    const SinkFn& sink,
     uint64_t& totalReadOut,
     std::string& errorOut
 ) {

@@ -28,6 +28,7 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <initializer_list>
 #include <limits>
@@ -1386,9 +1387,7 @@ std::string SafeClassName(void* object) {
 }
 
 std::string FormatRect(Rect r) {
-    char buf[96];
-    std::snprintf(buf, sizeof(buf), "(%.1f,%.1f,%.1f,%.1f)", r.x, r.y, r.width, r.height);
-    return std::string(buf);
+    return std::format("({:.1f},{:.1f},{:.1f},{:.1f})", r.x, r.y, r.width, r.height);
 }
 
 Foreground CurrentScreen() {
