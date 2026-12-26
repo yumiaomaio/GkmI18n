@@ -608,7 +608,7 @@ int InstallHooks() {
 
     static constexpr const char* kOctoArgs[] = {
         "System.String",
-        "System.Action<System.String,Octo.LoadError>",
+        "*System.String,Octo.LoadError*",
         "Octo.OnDownloadProgress",
     };
     if (RegisterSpec({

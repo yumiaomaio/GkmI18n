@@ -61,6 +61,7 @@ bool InitMirror() {
     totalInstalled += Texture::InstallHooks();
 
 #if GKM_HAS_DESCRIPTION_HOOKS
+    Description::SetSuggestionOriginCallback(&Master::RegisterDescriptionList);
     const bool descConfigOk = Description::LoadConfig(localFilesDir, vfs.get());
     const int descHooks = descConfigOk ? Description::InstallHooks() : 0;
     totalInstalled += descHooks;
@@ -134,6 +135,7 @@ void OnAdvStopMirror(void* advEngine) {
 }
 
 void OnTextureDataUpdatedMirror() {
+    Texture::SetRootDirs(Runtime::GetRootDir(), Runtime::GetLocalFilesDir());
     Texture::ClearCaches();
 }
 
@@ -161,6 +163,7 @@ void ShutdownMirror() {
     VoiceSubtitle::Shutdown();
 #endif
 #if GKM_HAS_DESCRIPTION_HOOKS
+    Description::SetSuggestionOriginCallback(nullptr);
     Description::Reset();
 #endif
     Texture::Reset();

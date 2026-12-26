@@ -18,6 +18,8 @@
 #include <charconv>
 #include <format>
 #include <fstream>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 namespace GkmLocalization::Data::Http {
@@ -26,40 +28,97 @@ namespace {
 constexpr uint64_t kDefaultTextMaxBytes = 4ull * 1024ull * 1024ull;
 constexpr size_t kChunkSize = 64uz * 1024uz;
 
-class WinHttpHandle {
+// Thread-safe handle bundle allowing std::stop_callback to abort blocking WinHTTP calls
+// immediately on shutdown without double-closing handles.
+class CancelableWinHttpHandles {
 public:
-    WinHttpHandle() = default;
-    explicit WinHttpHandle(HINTERNET handle) noexcept : handle_(handle) {}
-    ~WinHttpHandle() { Reset(); }
+    CancelableWinHttpHandles() = default;
+    ~CancelableWinHttpHandles() { CloseAll(); }
 
-    WinHttpHandle(const WinHttpHandle&) = delete;
-    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
+    CancelableWinHttpHandles(const CancelableWinHttpHandles&) = delete;
+    CancelableWinHttpHandles& operator=(const CancelableWinHttpHandles&) = delete;
 
-    WinHttpHandle(WinHttpHandle&& other) noexcept : handle_(other.handle_) {
-        other.handle_ = nullptr;
+    bool SetSession(HINTERNET handle) noexcept { return Assign(session_, handle); }
+    bool SetConnect(HINTERNET handle) noexcept { return Assign(connect_, handle); }
+    bool SetRequest(HINTERNET handle) noexcept { return Assign(request_, handle); }
+
+    [[nodiscard]] HINTERNET GetSession() noexcept {
+        std::scoped_lock lock(mutex_);
+        return session_;
     }
 
-    WinHttpHandle& operator=(WinHttpHandle&& other) noexcept {
-        if (this != &other) {
-            Reset();
-            handle_ = other.handle_;
-            other.handle_ = nullptr;
+    [[nodiscard]] HINTERNET GetConnect() noexcept {
+        std::scoped_lock lock(mutex_);
+        return connect_;
+    }
+
+    [[nodiscard]] HINTERNET GetRequest() noexcept {
+        std::scoped_lock lock(mutex_);
+        return request_;
+    }
+
+    void Cancel() noexcept {
+        HINTERNET req = nullptr;
+        {
+            std::scoped_lock lock(mutex_);
+            cancelled_ = true;
+            req = std::exchange(request_, nullptr);
         }
-        return *this;
-    }
-
-    void Reset(HINTERNET handle = nullptr) noexcept {
-        if (handle_) {
-            WinHttpCloseHandle(handle_);
+        // Only abort the leaf request handle concurrently; parent session/connect handles
+        // are closed on the owning worker thread in CloseAll() after stopCallback finishes.
+        if (req) {
+            WinHttpCloseHandle(req);
         }
-        handle_ = handle;
     }
-
-    [[nodiscard]] HINTERNET Get() const noexcept { return handle_; }
-    [[nodiscard]] explicit operator bool() const noexcept { return handle_ != nullptr; }
 
 private:
-    HINTERNET handle_ = nullptr;
+    void CloseAll() noexcept {
+        HINTERNET req = nullptr;
+        HINTERNET conn = nullptr;
+        HINTERNET sess = nullptr;
+        {
+            std::scoped_lock lock(mutex_);
+            cancelled_ = true;
+            req = std::exchange(request_, nullptr);
+            conn = std::exchange(connect_, nullptr);
+            sess = std::exchange(session_, nullptr);
+        }
+        if (req) {
+            WinHttpCloseHandle(req);
+        }
+        if (conn) {
+            WinHttpCloseHandle(conn);
+        }
+        if (sess) {
+            WinHttpCloseHandle(sess);
+        }
+    }
+
+    bool Assign(HINTERNET& slot, HINTERNET handle) noexcept {
+        if (!handle) {
+            return false;
+        }
+        bool closeImmediately = false;
+        {
+            std::scoped_lock lock(mutex_);
+            if (cancelled_) {
+                closeImmediately = true;
+            } else {
+                slot = handle;
+            }
+        }
+        if (closeImmediately) {
+            WinHttpCloseHandle(handle);
+            return false;
+        }
+        return true;
+    }
+
+    std::mutex mutex_;
+    bool cancelled_ = false;
+    HINTERNET session_ = nullptr;
+    HINTERNET connect_ = nullptr;
+    HINTERNET request_ = nullptr;
 };
 
 struct ParsedUrl {
@@ -162,43 +221,58 @@ std::string QueryStatusCode(HINTERNET request, uint32_t& outCode) {
 bool OpenAndSendRequest(
     const HttpOptions& options,
     std::string_view url,
-    WinHttpHandle& sessionOut,
-    WinHttpHandle& connectOut,
-    WinHttpHandle& requestOut,
+    std::stop_token stopToken,
+    CancelableWinHttpHandles& handles,
     uint32_t& statusCodeOut,
     uint64_t& contentLengthOut,
     bool& hasContentLengthOut,
     std::string& errorOut
 ) {
+    if (stopToken.stop_requested()) {
+        errorOut = "Request cancelled";
+        return false;
+    }
+
     ParsedUrl parsed;
     if (!CrackUrl(url, parsed, errorOut)) {
         return false;
     }
 
     const std::wstring agent = TextUtil::Utf8ToWide(options.userAgent);
-    sessionOut.Reset(WinHttpOpen(
+    HINTERNET rawSession = WinHttpOpen(
         agent.empty() ? L"gkms-localization/2.0" : agent.c_str(),
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
         0
-    ));
-    if (!sessionOut) {
+    );
+    if (!rawSession) {
         errorOut = FormatWin32Error("WinHttpOpen failed", GetLastError());
+        return false;
+    }
+    if (!handles.SetSession(rawSession)) {
+        errorOut = "Request cancelled";
+        return false;
+    }
+
+    HINTERNET sess = handles.GetSession();
+    if (!sess) {
+        errorOut = "Request cancelled";
         return false;
     }
 
     WinHttpSetTimeouts(
-        sessionOut.Get(),
+        sess,
         static_cast<int>(options.resolveTimeoutMs),
         static_cast<int>(options.connectTimeoutMs),
         static_cast<int>(options.sendTimeoutMs),
         static_cast<int>(options.receiveTimeoutMs)
     );
 
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    // Block HTTPS -> HTTP downgrade redirects while keeping HTTPS -> HTTPS redirects allowed.
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(
-        sessionOut.Get(),
+        sess,
         WINHTTP_OPTION_REDIRECT_POLICY,
         &redirectPolicy,
         sizeof(redirectPolicy)
@@ -206,39 +280,63 @@ bool OpenAndSendRequest(
 
     DWORD maxRedirects = options.maxRedirects;
     WinHttpSetOption(
-        sessionOut.Get(),
+        sess,
         WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
         &maxRedirects,
         sizeof(maxRedirects)
     );
 
-    connectOut.Reset(WinHttpConnect(sessionOut.Get(), parsed.host.c_str(), parsed.port, 0));
-    if (!connectOut) {
-        errorOut = FormatWin32Error("WinHttpConnect failed", GetLastError());
+    HINTERNET rawConnect = WinHttpConnect(sess, parsed.host.c_str(), parsed.port, 0);
+    if (!rawConnect) {
+        errorOut = stopToken.stop_requested()
+            ? "Request cancelled"
+            : FormatWin32Error("WinHttpConnect failed", GetLastError());
+        return false;
+    }
+    if (!handles.SetConnect(rawConnect)) {
+        errorOut = "Request cancelled";
+        return false;
+    }
+
+    HINTERNET conn = handles.GetConnect();
+    if (!conn) {
+        errorOut = "Request cancelled";
         return false;
     }
 
     const DWORD flags = parsed.secure ? WINHTTP_FLAG_SECURE : 0;
-    requestOut.Reset(WinHttpOpenRequest(
-        connectOut.Get(),
+    HINTERNET rawRequest = WinHttpOpenRequest(
+        conn,
         L"GET",
         parsed.path.c_str(),
         nullptr,
         WINHTTP_NO_REFERER,
         WINHTTP_DEFAULT_ACCEPT_TYPES,
         flags
-    ));
-    if (!requestOut) {
-        errorOut = FormatWin32Error("WinHttpOpenRequest failed", GetLastError());
+    );
+    if (!rawRequest) {
+        errorOut = stopToken.stop_requested()
+            ? "Request cancelled"
+            : FormatWin32Error("WinHttpOpenRequest failed", GetLastError());
+        return false;
+    }
+    if (!handles.SetRequest(rawRequest)) {
+        errorOut = "Request cancelled";
+        return false;
+    }
+
+    HINTERNET req = handles.GetRequest();
+    if (!req) {
+        errorOut = "Request cancelled";
         return false;
     }
 
     // Disable automatic decompression so Content-Length matches the received byte stream.
     DWORD decodeFlags = 0;
-    WinHttpSetOption(requestOut.Get(), WINHTTP_OPTION_DECOMPRESSION, &decodeFlags, sizeof(decodeFlags));
+    WinHttpSetOption(req, WINHTTP_OPTION_DECOMPRESSION, &decodeFlags, sizeof(decodeFlags));
 
     if (!WinHttpSendRequest(
-            requestOut.Get(),
+            req,
             WINHTTP_NO_ADDITIONAL_HEADERS,
             0,
             WINHTTP_NO_REQUEST_DATA,
@@ -246,27 +344,31 @@ bool OpenAndSendRequest(
             0,
             0
         )) {
-        errorOut = FormatWin32Error("WinHttpSendRequest failed", GetLastError());
+        errorOut = stopToken.stop_requested()
+            ? "Request cancelled"
+            : FormatWin32Error("WinHttpSendRequest failed", GetLastError());
         return false;
     }
 
-    if (!WinHttpReceiveResponse(requestOut.Get(), nullptr)) {
-        errorOut = FormatWin32Error("WinHttpReceiveResponse failed", GetLastError());
+    if (!WinHttpReceiveResponse(req, nullptr)) {
+        errorOut = stopToken.stop_requested()
+            ? "Request cancelled"
+            : FormatWin32Error("WinHttpReceiveResponse failed", GetLastError());
         return false;
     }
 
-    if (const std::string statusErr = QueryStatusCode(requestOut.Get(), statusCodeOut); !statusErr.empty()) {
-        errorOut = statusErr;
+    if (const std::string statusErr = QueryStatusCode(req, statusCodeOut); !statusErr.empty()) {
+        errorOut = stopToken.stop_requested() ? "Request cancelled" : statusErr;
         return false;
     }
 
-    QueryContentLength(requestOut.Get(), contentLengthOut, hasContentLengthOut);
+    QueryContentLength(req, contentLengthOut, hasContentLengthOut);
     return true;
 }
 
 template <typename SinkFn>
 bool StreamBody(
-    HINTERNET request,
+    CancelableWinHttpHandles& handles,
     uint64_t maxBytes,
     uint64_t expectedLength,
     bool hasExpectedLength,
@@ -293,20 +395,34 @@ bool StreamBody(
             errorOut = "Download cancelled";
             return false;
         }
+        HINTERNET request = handles.GetRequest();
+        if (!request) {
+            errorOut = "Download cancelled";
+            return false;
+        }
 
         DWORD available = 0;
         if (!WinHttpQueryDataAvailable(request, &available)) {
-            errorOut = FormatWin32Error("WinHttpQueryDataAvailable failed", GetLastError());
+            errorOut = stopToken.stop_requested()
+                ? "Download cancelled"
+                : FormatWin32Error("WinHttpQueryDataAvailable failed", GetLastError());
             return false;
         }
         if (available == 0) {
             break;
         }
 
+        request = handles.GetRequest();
+        if (!request || stopToken.stop_requested()) {
+            errorOut = "Download cancelled";
+            return false;
+        }
         const DWORD toRead = static_cast<DWORD>(std::min<uint64_t>(available, buffer.size()));
         DWORD bytesRead = 0;
         if (!WinHttpReadData(request, buffer.data(), toRead, &bytesRead)) {
-            errorOut = FormatWin32Error("WinHttpReadData failed", GetLastError());
+            errorOut = stopToken.stop_requested()
+                ? "Download cancelled"
+                : FormatWin32Error("WinHttpReadData failed", GetLastError());
             return false;
         }
         if (bytesRead == 0) {
@@ -352,18 +468,16 @@ HttpTextResult FetchText(
         return result;
     }
 
-    WinHttpHandle session;
-    WinHttpHandle connect;
-    WinHttpHandle request;
+    CancelableWinHttpHandles handles;
+    std::stop_callback stopCallback(stopToken, [&handles]() noexcept { handles.Cancel(); });
     uint64_t contentLength = 0;
     bool hasContentLength = false;
 
     if (!OpenAndSendRequest(
             options,
             url,
-            session,
-            connect,
-            request,
+            stopToken,
+            handles,
             result.statusCode,
             contentLength,
             hasContentLength,
@@ -380,7 +494,7 @@ HttpTextResult FetchText(
     const uint64_t maxBytes = std::min<uint64_t>(options.maxBytes, kDefaultTextMaxBytes);
     uint64_t totalRead = 0;
     const bool ok = StreamBody(
-        request.Get(),
+        handles,
         maxBytes,
         contentLength,
         hasContentLength,
@@ -424,15 +538,13 @@ HttpFileResult DownloadFile(
         }
     }
 
-    WinHttpHandle session;
-    WinHttpHandle connect;
-    WinHttpHandle request;
+    CancelableWinHttpHandles handles;
+    std::stop_callback stopCallback(stopToken, [&handles]() noexcept { handles.Cancel(); });
     if (!OpenAndSendRequest(
             options,
             url,
-            session,
-            connect,
-            request,
+            stopToken,
+            handles,
             result.statusCode,
             result.contentLength,
             result.hasContentLength,
@@ -453,7 +565,7 @@ HttpFileResult DownloadFile(
     }
 
     const bool ok = StreamBody(
-        request.Get(),
+        handles,
         options.maxBytes,
         result.contentLength,
         result.hasContentLength,

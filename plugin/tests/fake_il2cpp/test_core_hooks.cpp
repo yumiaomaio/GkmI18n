@@ -617,6 +617,18 @@ void TestMasterHooks() {
     rt.AddMethod(listCls, MethodSpec{.name = "Add", .paramTypes = {"System.Object"},
                                      .methodPointer = reinterpret_cast<void*>(&MasterTestEnv::List_Add)});
 
+    // Distinct RepeatedField`1 class to verify SetStringListField preserves protobuf collection type.
+    auto* repeatedCls = rt.AddClass("Google.Protobuf.dll", "Google.Protobuf.Collections", "RepeatedField`1");
+    rt.AddMethod(repeatedCls, MethodSpec{.name = ".ctor",
+                                         .methodPointer = reinterpret_cast<void*>(&MasterTestEnv::List_ctor)});
+    rt.AddMethod(repeatedCls, MethodSpec{.name = "get_Count", .returnType = "System.Int32",
+                                         .methodPointer = reinterpret_cast<void*>(&MasterTestEnv::List_get_Count)});
+    rt.AddMethod(repeatedCls, MethodSpec{.name = "get_Item", .returnType = "System.Object",
+                                         .paramTypes = {"System.Int32"},
+                                         .methodPointer = reinterpret_cast<void*>(&MasterTestEnv::List_get_Item)});
+    rt.AddMethod(repeatedCls, MethodSpec{.name = "Add", .paramTypes = {"System.Object"},
+                                         .methodPointer = reinterpret_cast<void*>(&MasterTestEnv::List_Add)});
+
     auto* cardCls = rt.AddClass("Assembly-CSharp.dll", "Campus.Common.Proto.Client.Master", "ProduceCard");
     rt.AddField(cardCls, "category_", "Campus.Common.Proto.Client.Enums.CardCategory");
     rt.AddField(cardCls, "id_", "System.String");
@@ -657,7 +669,7 @@ void TestMasterHooks() {
     rt.WriteField<int32_t>(card, "category_", activeVal);
     rt.WriteField<Il2CppString*>(card, "id_", rt.NewString("card_01"));
     rt.WriteField<Il2CppString*>(card, "name_", rt.NewString("jp name"));
-    auto* initTags = rt.NewList<Il2CppString*>(listCls, rt.StringClass(), {});
+    auto* initTags = rt.NewList<Il2CppString*>(repeatedCls, rt.StringClass(), {});
     rt.WriteField<Il2CppObject*>(card, "tags_", initTags);
     auto* detail = rt.NewObject(detailCls);
     rt.WriteField<Il2CppString*>(detail, "text_", rt.NewString("jp detail"));
@@ -686,6 +698,7 @@ void TestMasterHooks() {
 
     auto* newTags = rt.ReadField<Il2CppObject*>(card, "tags_");
     CHECK(newTags != nullptr && newTags != initTags);
+    CHECK(newTags->klass == repeatedCls);
     CHECK(MasterTestEnv::List_get_Count(newTags, nullptr) == 2);
     CHECK(rt.ReadStringUtf8(reinterpret_cast<Il2CppString*>(MasterTestEnv::List_get_Item(newTags, 0, nullptr))) == "tagA");
     CHECK(rt.ReadStringUtf8(reinterpret_cast<Il2CppString*>(MasterTestEnv::List_get_Item(newTags, 1, nullptr))) == "tagB");

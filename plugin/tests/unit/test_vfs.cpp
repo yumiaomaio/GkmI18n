@@ -204,12 +204,34 @@ void TestUpdaterVfsCommitAndPreviousCleanup() {
     CHECK(vfs.ReadFile("resource/adv_new.txt", body) && body == "new_adv");
 }
 
+void TestCorruptArchiveFallbackToLooseFiles() {
+    const auto rootDir = MakeTempDir("vfs_corrupt_fallback");
+    const auto localFilesDir = rootDir / L"local-files";
+    const auto overrideDir = rootDir / L"overrides";
+
+    // Write a corrupt local-files.zip alongside valid loose files and overrides.
+    WriteFile(rootDir / L"local-files.zip", "not a valid zip archive");
+    WriteFile(localFilesDir / L"localization.json", R"({"k":"loose_fallback"})");
+    WriteFile(overrideDir / L"override.txt", "override_fallback");
+
+    GakumasLocal::Vfs::OverlayVfs vfs;
+    CHECK(vfs.Mount(rootDir, localFilesDir));
+    CHECK(!vfs.HasZipArchive());
+
+    std::string body;
+    CHECK(vfs.ReadFile("localization.json", body));
+    CHECK(body.find("loose_fallback") != std::string::npos);
+    CHECK(vfs.ReadFile("override.txt", body));
+    CHECK(body == "override_fallback");
+}
+
 } // namespace
 
 int main() {
     TestZipSlipRejected();
     TestOverlayPrecedenceAndEngineLoaders();
     TestUpdaterVfsCommitAndPreviousCleanup();
+    TestCorruptArchiveFallbackToLooseFiles();
     std::cout << "loc_unit_vfs PASS\n";
     return 0;
 }

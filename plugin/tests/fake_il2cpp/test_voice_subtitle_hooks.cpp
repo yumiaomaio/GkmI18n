@@ -392,7 +392,16 @@ void TestInstallCatalogAndLifecycle() {
     // Master shutdown must release every single GCHandle.
     VoiceSubtitle::Shutdown();
     CHECK(rt.GetLiveHandleCount() == 0);
-    std::printf("PASS voice subtitle 17 hooks, native dialogue, 6 config flags, zero handle leaks\n");
+
+    // Active detours firing during teardown after Shutdown() must still forward safely
+    // without dereferencing null originals or allocating new GCHandles.
+    qualityUpdate(nullptr, nullptr);
+    lateUpdate(nullptr, nullptr);
+    play(playerObj, nullptr);
+    screenInactive(vs.topScreen, nullptr);
+    screenDestroy(vs.topScreen, nullptr);
+    CHECK(rt.GetLiveHandleCount() == 0);
+    std::printf("PASS voice subtitle 17 hooks, native dialogue, 6 config flags, shutdown safety, zero handle leaks\n");
 }
 
 void TestFallbackCatalogPathAndDisabledConfig() {

@@ -117,6 +117,24 @@ int main() {
     const auto tags = dict.GetTransArrayString("card_42|0|tags", cardTable);
     Require(tags.size() == 2 && tags[0] == "标签A" && tags[1] == "标签B", "GetTransArrayString mismatch");
 
+    // Missing nested keys in object / array-of-objects rows must not crash.
+    const auto sparsePath = masterDir / "SparseNested.json";
+    WriteText(sparsePath, R"({
+        "rules": {"primaryKeys": ["id"]},
+        "data": [
+            {"id": "k1", "meta": {"title": "标题1", "tags": ["t1"]}, "items": [{"text": "项1", "labels": ["l1"]}]},
+            {"id": "k2", "meta": {"title": "标题2"}, "items": [{}, {"text": "项2"}]}
+        ]
+    })");
+    {
+        GakumasLocal::MappedInput input(sparsePath);
+        TableLocalData sparse;
+        Require(LoadTable(input, sparse, true), "sparse nested load failed");
+        Require(sparse.transData.at("k2|meta|title") == "标题2", "sparse nested object key mismatch");
+        Require(sparse.transData.at("k2|items|[1]|text") == "项2", "sparse nested array key mismatch");
+        Require(!sparse.transData.contains("k2|items|[0]|text"), "missing key should be skipped");
+    }
+
     fs::remove_all(tempRoot, ec);
     std::cout << "PASS master_rules_tests\n";
     return 0;

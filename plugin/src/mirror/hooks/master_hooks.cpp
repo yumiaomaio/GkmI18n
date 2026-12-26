@@ -495,25 +495,35 @@ public:
             return;
         }
         const auto& api = Il2Cpp::GetApi();
-        auto [listClass, ctor] = GetListStringClassAndCtor();
+        if (!api.object_new) {
+            return;
+        }
 
-        // Fallback: if reflection lookup is unavailable, infer list class from existing field.
-        if ((!listClass || !ctor) && api.object_new) {
-            if (void* existing = ReadField<void*>(fieldName)) {
-                Il2CppClass* existingClass = GetObjectClass(existing);
-                const MethodInfo* existingCtor = existingClass
-                    ? (api.class_get_method_from_name
-                        ? api.class_get_method_from_name(existingClass, ".ctor", 0)
-                        : Il2Cpp::FindMethod(existingClass, ".ctor", 0))
-                    : nullptr;
-                if (existingClass && existingCtor && Il2Cpp::MethodPointer(existingCtor)) {
-                    listClass = existingClass;
-                    ctor = existingCtor;
-                }
+        // Prefer the field's actual runtime collection class (e.g. Google.Protobuf RepeatedField<string>)
+        // over List<string> to avoid writing a mismatched managed collection type into protobuf fields.
+        Il2CppClass* listClass = nullptr;
+        const MethodInfo* ctor = nullptr;
+        if (void* existing = ReadField<void*>(fieldName)) {
+            Il2CppClass* existingClass = GetObjectClass(existing);
+            const MethodInfo* existingCtor = existingClass
+                ? (api.class_get_method_from_name
+                    ? api.class_get_method_from_name(existingClass, ".ctor", 0)
+                    : Il2Cpp::FindMethod(existingClass, ".ctor", 0))
+                : nullptr;
+            if (existingClass && existingCtor && Il2Cpp::MethodPointer(existingCtor)) {
+                listClass = existingClass;
+                ctor = existingCtor;
             }
         }
 
-        if (!listClass || !ctor || !Il2Cpp::MethodPointer(ctor) || !api.object_new) {
+        // Fallback when the field is currently null: allocate System.Collections.Generic.List<string>.
+        if (!listClass || !ctor) {
+            const auto [fallbackClass, fallbackCtor] = GetListStringClassAndCtor();
+            listClass = fallbackClass;
+            ctor = fallbackCtor;
+        }
+
+        if (!listClass || !ctor || !Il2Cpp::MethodPointer(ctor)) {
             return;
         }
 

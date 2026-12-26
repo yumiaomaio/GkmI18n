@@ -138,10 +138,12 @@ void SetTextureUpdatedCallback(std::function<void()> callback);
 void Shutdown();
 
 // Queries remote translation version.txt and prompts user via host confirm dialog when newer.
-void CheckForUpdateAsync(bool manual);
+// Returns true when a check worker was started, or false if already busy / awaiting confirm.
+bool CheckForUpdateAsync(bool manual);
 
 // Queries remote texture API JSON and prompts user via host confirm dialog when missing or outdated.
-void CheckForTextureUpdateAsync(bool manual);
+// Returns true when a check worker was started, or false if already busy / awaiting confirm.
+bool CheckForTextureUpdateAsync(bool manual);
 
 // Checks translation data first, then chains into texture pack check without colliding confirm dialogs.
 void CheckForUpdatesOnStartupAsync();

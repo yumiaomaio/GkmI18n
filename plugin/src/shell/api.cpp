@@ -32,6 +32,7 @@ namespace GkmLocalization {
 namespace {
 
 std::atomic<bool> isInitialized{false};
+std::atomic<bool> hooksInstalledOnInit{false};
 std::atomic<bool> isReloading{false};
 
 std::filesystem::path ConfigFilePath() {
@@ -96,7 +97,9 @@ void OnAdvPlay(void* advEngine) {
 }
 
 void OnAdvStop(void* advEngine) {
-    if (!isInitialized.load(std::memory_order_acquire) || !Config::IsEnabled()) {
+    // Always forward ADV stop regardless of Config::IsEnabled() so Playback::dialogues
+    // and ADV spacing state never stay stuck if the user toggles enabled off mid-ADV.
+    if (!isInitialized.load(std::memory_order_acquire)) {
         return;
     }
     const MirrorEntry::MirrorCallbacks& mirror = MirrorEntry::GetCallbacks();
@@ -163,6 +166,7 @@ int32_t Init(const GkmPluginHost* host, const char* rootDir) {
     });
 
     if (!Config::IsEnabled()) {
+        hooksInstalledOnInit.store(false, std::memory_order_release);
         Runtime::SetState(GKM_PLUGIN_STATE_DISABLED);
         isInitialized.store(true, std::memory_order_release);
         Runtime::LogRaw(GKM_PLUGIN_LOG_INFO, "Localization disabled by config.");
@@ -174,12 +178,20 @@ int32_t Init(const GkmPluginHost* host, const char* rootDir) {
         (void)host->subscribeEvent(host->context, GKM_PLUGIN_EVENT_ADV_STOP, &OnHostEvent, nullptr);
     }
 
+    auto failInit = []() -> int32_t {
+        hooksInstalledOnInit.store(false, std::memory_order_release);
+        Runtime::Shutdown();
+        Data::Updater::Shutdown();
+        HookBridge::ResetDiagnostics();
+        Il2Cpp::ResetImageCache();
+        Runtime::SetState(GKM_PLUGIN_STATE_ERROR);
+        return GKM_PLUGIN_FAILED;
+    };
+
     if (HMODULE gameAssembly = GetModuleHandleW(L"GameAssembly.dll")) {
         if (!Il2Cpp::BindFromModule(gameAssembly)) {
             Runtime::LogRaw(GKM_PLUGIN_LOG_ERROR, "Failed to bind required IL2CPP exports from GameAssembly.dll.");
-            Runtime::SetState(GKM_PLUGIN_STATE_ERROR);
-            isInitialized.store(true, std::memory_order_release);
-            return GKM_PLUGIN_FAILED;
+            return failInit();
         }
     } else {
         Runtime::LogRaw(GKM_PLUGIN_LOG_WARN, "GameAssembly.dll is not loaded; IL2CPP binding skipped.");
@@ -188,11 +200,10 @@ int32_t Init(const GkmPluginHost* host, const char* rootDir) {
     const MirrorEntry::MirrorCallbacks& mirror = MirrorEntry::GetCallbacks();
     if (mirror.init && !mirror.init()) {
         Runtime::LogRaw(GKM_PLUGIN_LOG_ERROR, "Mirror localization initialization failed.");
-        Runtime::SetState(GKM_PLUGIN_STATE_ERROR);
-        isInitialized.store(true, std::memory_order_release);
-        return GKM_PLUGIN_FAILED;
+        return failInit();
     }
 
+    hooksInstalledOnInit.store(true, std::memory_order_release);
     Runtime::SetState(GKM_PLUGIN_STATE_READY);
     isInitialized.store(true, std::memory_order_release);
 
@@ -206,8 +217,11 @@ void Shutdown() {
     if (!isInitialized.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
-    Data::Updater::Shutdown();
+    hooksInstalledOnInit.store(false, std::memory_order_release);
+    // Stop and join all background workers (including in-flight updater HTTP tasks)
+    // before tearing down updater state and mirror hooks.
     Runtime::Shutdown();
+    Data::Updater::Shutdown();
     const MirrorEntry::MirrorCallbacks& mirror = MirrorEntry::GetCallbacks();
     if (mirror.shutdown) {
         mirror.shutdown();
@@ -235,6 +249,13 @@ int32_t Reload() {
 
     if (!Config::IsEnabled()) {
         Runtime::SetState(GKM_PLUGIN_STATE_DISABLED);
+        return GKM_PLUGIN_OK;
+    }
+
+    if (!hooksInstalledOnInit.load(std::memory_order_acquire)) {
+        Runtime::SetState(GKM_PLUGIN_STATE_DISABLED);
+        Runtime::LogRaw(GKM_PLUGIN_LOG_INFO, "Reload skipped: plugin started disabled and requires a game restart to install hooks.");
+        Runtime::Toast("loc-reload", "插件启动时处于禁用状态，需重启游戏后生效。", GKM_PLUGIN_TONE_WARNING, 2600);
         return GKM_PLUGIN_OK;
     }
 
@@ -406,13 +427,15 @@ int32_t InvokeAction(const char* actionId) {
         return GKM_PLUGIN_NOT_INITIALIZED;
     }
     if (std::strcmp(actionId, "data_pack") == 0) {
-        Data::Updater::CheckForUpdateAsync(true);
-        Runtime::Toast("loc-action", "已发起翻译包更新检查", GKM_PLUGIN_TONE_NEUTRAL, 1800);
+        if (Data::Updater::CheckForUpdateAsync(true)) {
+            Runtime::Toast("loc-update", "已发起翻译包更新检查", GKM_PLUGIN_TONE_NEUTRAL, 1800);
+        }
         return GKM_PLUGIN_OK;
     }
     if (std::strcmp(actionId, "texture_pack") == 0) {
-        Data::Updater::CheckForTextureUpdateAsync(true);
-        Runtime::Toast("loc-action", "已发起贴图包更新检查", GKM_PLUGIN_TONE_NEUTRAL, 1800);
+        if (Data::Updater::CheckForTextureUpdateAsync(true)) {
+            Runtime::Toast("loc-texture-update", "已发起贴图包更新检查", GKM_PLUGIN_TONE_NEUTRAL, 1800);
+        }
         return GKM_PLUGIN_OK;
     }
     return GKM_PLUGIN_NOT_FOUND;

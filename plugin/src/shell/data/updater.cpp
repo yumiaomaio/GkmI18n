@@ -184,7 +184,8 @@ std::string TruncateUtf8(std::string_view input, size_t maxBytes) {
 bool MoveDirectoryWithRetry(const std::filesystem::path& from, const std::filesystem::path& to, std::string& error) {
     DWORD lastError = 0;
     for (int attempt = 0; attempt < kMoveRetryCount; ++attempt) {
-        if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING)) {
+        // MOVEFILE_REPLACE_EXISTING is invalid for directories and fails with ERROR_INVALID_PARAMETER.
+        if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) {
             return true;
         }
         lastError = GetLastError();
@@ -1537,18 +1538,18 @@ void Shutdown() {
     ClearProgressState();
 }
 
-void CheckForUpdateAsync(bool manual) {
+bool CheckForUpdateAsync(bool manual) {
     if (isDownloading.load(std::memory_order_acquire)) {
         if (manual) {
             Runtime::Toast("loc-update", "更新任务正在进行中，请稍候。", GKM_PLUGIN_TONE_NEUTRAL, 3000);
         }
-        return;
+        return false;
     }
     if (HasActiveConfirmDialog()) {
         if (manual) {
             Runtime::Toast("loc-update", "请先处理当前的更新确认窗口。", GKM_PLUGIN_TONE_NEUTRAL, 3000);
         }
-        return;
+        return false;
     }
 
     bool expected = false;
@@ -1556,7 +1557,7 @@ void CheckForUpdateAsync(bool manual) {
         if (manual) {
             Runtime::Toast("loc-update", "正在检查更新，请稍候...", GKM_PLUGIN_TONE_NEUTRAL, 2500);
         }
-        return;
+        return false;
     }
 
     SetProgressState(DownloadKind::Data, DownloadPhase::Checking, -1.0f);
@@ -1576,21 +1577,23 @@ void CheckForUpdateAsync(bool manual) {
     if (!spawned) {
         ClearProgressState();
         isChecking.store(false, std::memory_order_release);
+        return false;
     }
+    return true;
 }
 
-void CheckForTextureUpdateAsync(bool manual) {
+bool CheckForTextureUpdateAsync(bool manual) {
     if (isDownloading.load(std::memory_order_acquire)) {
         if (manual) {
             Runtime::Toast("loc-texture-update", "更新任务正在进行中，请稍候。", GKM_PLUGIN_TONE_NEUTRAL, 3000);
         }
-        return;
+        return false;
     }
     if (HasActiveConfirmDialog()) {
         if (manual) {
             Runtime::Toast("loc-texture-update", "请先处理当前的更新确认窗口。", GKM_PLUGIN_TONE_NEUTRAL, 3000);
         }
-        return;
+        return false;
     }
 
     bool expected = false;
@@ -1598,7 +1601,7 @@ void CheckForTextureUpdateAsync(bool manual) {
         if (manual) {
             Runtime::Toast("loc-texture-update", "正在检查更新，请稍候...", GKM_PLUGIN_TONE_NEUTRAL, 2500);
         }
-        return;
+        return false;
     }
 
     SetProgressState(DownloadKind::Texture, DownloadPhase::Checking, -1.0f);
@@ -1618,7 +1621,9 @@ void CheckForTextureUpdateAsync(bool manual) {
     if (!spawned) {
         ClearProgressState();
         isChecking.store(false, std::memory_order_release);
+        return false;
     }
+    return true;
 }
 
 void CheckForUpdatesOnStartupAsync() {

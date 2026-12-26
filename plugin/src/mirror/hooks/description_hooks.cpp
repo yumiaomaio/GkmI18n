@@ -22,6 +22,7 @@
 #include <exception>
 #include <fstream>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -85,14 +86,20 @@ struct Methods {
     }
 };
 
-struct State {
-    std::mutex configMutex;
-    bool configLoaded = false;
+struct ConfigSnapshot {
+    Phrases phrases;
     bool observeOnly = false;
     bool trace = false;
+};
+
+struct State {
+    std::mutex configMutex;
+    std::mutex snapshotMutex;
+    bool configLoaded = false;
     bool hooksInstalled = false;
     std::atomic<bool> ready{false};
-    Phrases phrases;
+    std::atomic<SuggestionOriginCallback> registerSuggestionOrigin{nullptr};
+    std::shared_ptr<const ConfigSnapshot> configSnapshot;
     Methods methods;
 
     ShowFn showOriginal = nullptr;
@@ -124,6 +131,16 @@ struct State {
 
 State state;
 thread_local bool preparing = false;
+
+std::shared_ptr<const ConfigSnapshot> GetConfigSnapshot() {
+    std::scoped_lock lock(state.snapshotMutex);
+    return state.configSnapshot;
+}
+
+void SetConfigSnapshot(std::shared_ptr<const ConfigSnapshot> next) {
+    std::scoped_lock lock(state.snapshotMutex);
+    state.configSnapshot = std::move(next);
+}
 
 // LOCAL PATCH: RAII wrapper over Unity 6 pointer-sized Il2CppGcHandle via injectable Il2Cpp::GetApi().
 class GcRef {
@@ -457,7 +474,7 @@ struct Snapshot {
 
     // A visually plain segment can still carry a condition or effect.
     // Ignore unrelated text outside the phrase, including cost markers.
-    bool PlainMetadataSafe(const Plan& plan) {
+    bool PlainMetadataSafe(const Plan& plan, bool traceEnabled) {
         std::vector<unsigned> uses(parts.size());
         std::vector<bool> retained(parts.size());
         for (const auto& p : plan.output) {
@@ -475,7 +492,7 @@ struct Snapshot {
             }
             void* obj = original[i];
             auto reject = [&](const char* fieldName) {
-                if (state.trace) {
+                if (traceEnabled) {
                     log << " blocked[" << i << "]=" << fieldName;
                 }
                 return false;
@@ -523,7 +540,7 @@ struct Snapshot {
         return true;
     }
 
-    bool Read(const Sequence& src, bool debug) {
+    bool Read(const Sequence& src, bool debug, bool readAttributes) {
         original.reserve(static_cast<size_t>(src.count));
         parts.reserve(static_cast<size_t>(src.count));
         for (int i = 0; i < src.count; ++i) {
@@ -538,7 +555,7 @@ struct Snapshot {
             seg.effect = ReadField<int>(obj, "examEffectType_");
             seg.exam = ReadField<int>(obj, "examDescriptionType_");
             seg.target = StringValue(ReadField<void*>(obj, "targetId_"));
-            if (state.phrases.attributes) {
+            if (readAttributes) {
                 seg.category = ReadField<int>(obj, "produceCardCategory_");
                 seg.position = ReadField<int>(obj, "produceCardMovePositionType_");
                 seg.step = ReadField<int>(obj, "produceStepType_");
@@ -641,6 +658,10 @@ void* Prepare(Pass pass, void* view, void* input, void* dictionary, GcRef& keep)
         !Config::IsEnabled() || !Config::DescriptionOrdering() || !Config::UseMasterTrans()) {
         return input;
     }
+    const auto cfg = GetConfigSnapshot();
+    if (!cfg) {
+        return input;
+    }
     preparing = true;
     struct ResetGuard {
         ~ResetGuard() { preparing = false; }
@@ -659,13 +680,17 @@ void* Prepare(Pass pass, void* view, void* input, void* dictionary, GcRef& keep)
             return input;
         }
         Snapshot snap;
-        if (!snap.Read(src, state.trace && state.samples[lane][0].load(std::memory_order_relaxed) < 6)) {
+        if (!snap.Read(
+                src,
+                cfg->trace && state.samples[lane][0].load(std::memory_order_relaxed) < 6,
+                cfg->phrases.attributes
+            )) {
             return input;
         }
         const auto sources = origins::Resolve(snap.original);
-        const Plan plan = state.phrases.Reorder(snap.parts, sources);
-        if (plan.rule != Rule::None && !snap.PlainMetadataSafe(plan)) {
-            if (state.trace && state.skippedSamples.fetch_add(1, std::memory_order_relaxed) < 6) {
+        const Plan plan = cfg->phrases.Reorder(snap.parts, sources);
+        if (plan.rule != Rule::None && !snap.PlainMetadataSafe(plan, cfg->trace)) {
+            if (cfg->trace && state.skippedSamples.fetch_add(1, std::memory_order_relaxed) < 6) {
                 engine_log::InfoFmt(
                     "[Description] {} skipped: extra plain metadata{}",
                     label,
@@ -675,7 +700,7 @@ void* Prepare(Pass pass, void* view, void* input, void* dictionary, GcRef& keep)
             return input;
         }
         const int kind = static_cast<int>(plan.rule);
-        if (state.trace &&
+        if (cfg->trace &&
             state.samples[lane][kind].fetch_add(1, std::memory_order_relaxed) < (kind ? 80u : 6u)) {
             std::ostringstream mapping;
             for (size_t i = 0; i < sources.size(); ++i) {
@@ -701,12 +726,12 @@ void* Prepare(Pass pass, void* view, void* input, void* dictionary, GcRef& keep)
                 static_cast<const void*>(dictionary),
                 kind,
                 plan.names,
-                static_cast<int>(state.observeOnly),
+                static_cast<int>(cfg->observeOnly),
                 snap.log.str(),
                 mapping.str()
             );
         }
-        if (state.observeOnly || !kind) {
+        if (cfg->observeOnly || !kind) {
             return input;
         }
         Materialize(src, snap, plan, keep);
@@ -740,7 +765,8 @@ float Measure(void* view, float width, void* src, void* dict, const MethodInfo* 
         list = src;
     }
     const float height = state.heightOriginal(view, width, list, dict, method);
-    if (state.trace && (state.observeOnly || list != src) &&
+    const auto cfg = GetConfigSnapshot();
+    if (cfg && cfg->trace && (cfg->observeOnly || list != src) &&
         state.measureSamples.fetch_add(1, std::memory_order_relaxed) < 8) {
         engine_log::InfoFmt("[Description] measured view={:p} width={:.2f} height={:.2f}", static_cast<const void*>(view), width, height);
     }
@@ -756,7 +782,8 @@ void* References(void* src, bool child, bool exam, bool battle, const MethodInfo
         list = src;
     }
     void* result = state.refsOriginal(list, child, exam, battle, method);
-    if (state.trace && result && (state.observeOnly || list != src) &&
+    const auto cfg = GetConfigSnapshot();
+    if (cfg && cfg->trace && result && (cfg->observeOnly || list != src) &&
         state.refSamples.fetch_add(1, std::memory_order_relaxed) < 12) {
         try {
             Sequence refs(result);
@@ -900,7 +927,16 @@ void CardSelected(void* self, void* card, const MethodInfo* method) {
 
 void* GetSuggestion(void* model, int32_t index, const MethodInfo* method) {
     void* item = state.suggestionOriginal(model, index, method);
-    // LOCAL PATCH: No direct dependency on MasterLocal.cpp here; callers/tests register origins via DescriptionOrigins.
+    if (item && state.ready.load(std::memory_order_acquire)) {
+        if (const SuggestionOriginCallback cb = state.registerSuggestionOrigin.load(std::memory_order_acquire)) {
+            try {
+                if (void* list = ReadField<void*>(item, "produceDescriptions_")) {
+                    cb(item, "ProduceStepEventSuggestion", "produceDescriptions", list);
+                }
+            } catch (...) {
+            }
+        }
+    }
     return item;
 }
 
@@ -1103,27 +1139,35 @@ void InstallSources(int& count) {
 
 } // namespace
 
+void SetSuggestionOriginCallback(SuggestionOriginCallback callback) noexcept {
+    state.registerSuggestionOrigin.store(callback, std::memory_order_release);
+}
+
 bool LoadConfig(
     const std::filesystem::path& localFilesDir,
     const GakumasLocal::Vfs::OverlayVfs* vfs
 ) {
     std::scoped_lock lock(state.configMutex);
-    state.configLoaded = false;
-    state.observeOnly = false;
-    state.trace = false;
-    state.ready.store(false, std::memory_order_release);
-    origins::Reset();
+
+    auto disableConfig = [&]() -> bool {
+        state.ready.store(false, std::memory_order_release);
+        state.configLoaded = false;
+        SetConfigSnapshot(nullptr);
+        state.ruleCount.store(0, std::memory_order_relaxed);
+        origins::Reset();
+        return false;
+    };
 
     std::string rawJson;
     if (vfs) {
         if (!vfs->ReadFile("descriptionOrder.json", rawJson)) {
-            return false;
+            return disableConfig();
         }
     } else {
         const std::filesystem::path configPath = localFilesDir / "descriptionOrder.json";
         std::ifstream file(configPath, std::ios::binary);
         if (!file) {
-            return false;
+            return disableConfig();
         }
         rawJson.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     }
@@ -1133,7 +1177,7 @@ bool LoadConfig(
         const std::string mode = cfg.value("mode", "apply");
         if (mode == "off") {
             engine_log::Info("[Description] disabled by descriptionOrder.json mode=off");
-            return false;
+            return disableConfig();
         }
         if (mode != "apply" && mode != "observe") {
             throw std::runtime_error("unknown descriptionOrder mode");
@@ -1142,9 +1186,10 @@ bool LoadConfig(
             throw std::runtime_error("IL2CPP API not ready");
         }
 
-        state.observeOnly = (mode == "observe");
-        state.trace = cfg.value("trace", false);
-        state.phrases.Load(
+        auto next = std::make_shared<ConfigSnapshot>();
+        next->observeOnly = (mode == "observe");
+        next->trace = cfg.value("trace", false);
+        next->phrases.Load(
             cfg.at("rules"),
             Constant,
             [](const std::string& ruleName, const char* reason) {
@@ -1152,24 +1197,32 @@ bool LoadConfig(
             },
             cfg.value("sourceRequired", false)
         );
-        if (!state.phrases.count && !state.observeOnly) {
-            return false;
+        if (!next->phrases.count && !next->observeOnly) {
+            return disableConfig();
         }
-        state.ruleCount.store(static_cast<uint32_t>(state.phrases.count), std::memory_order_relaxed);
-        origins::Configure(state.phrases.owners, MakeOriginOps());
+        const uint32_t count = static_cast<uint32_t>(next->phrases.count);
+        origins::Configure(next->phrases.owners, MakeOriginOps());
+        SetConfigSnapshot(std::move(next));
+        state.ruleCount.store(count, std::memory_order_relaxed);
         state.configLoaded = true;
+        // Restore ready flag on hot-reload when hooks are already installed.
+        if (state.hooksInstalled) {
+            state.ready.store(true, std::memory_order_release);
+        }
         return true;
     } catch (const std::exception& e) {
-        state.phrases = Phrases{};
-        origins::Reset();
         engine_log::ErrorFmt("[Description] disabled: {}", e.what());
-        return false;
+        return disableConfig();
     }
 }
 
 int InstallHooks() {
     std::scoped_lock lock(state.configMutex);
     if (!state.configLoaded || state.hooksInstalled) {
+        return 0;
+    }
+    const auto cfg = GetConfigSnapshot();
+    if (!cfg) {
         return 0;
     }
     if (!Config::IsEnabled() || !Config::DescriptionOrdering()) {
@@ -1201,7 +1254,7 @@ int InstallHooks() {
         Attach("ProduceDescriptionUtility.GetReferenceList", refs, References, state.refsOriginal, installed);
         Attach("ProduceDescriptionView.SetDescription", show, Display, state.showOriginal, installed);
 
-        if (!state.phrases.owners.empty()) {
+        if (!cfg->phrases.owners.empty()) {
             InstallSources(installed);
         }
 
@@ -1209,14 +1262,14 @@ int InstallHooks() {
         state.ready.store(true, std::memory_order_release);
         engine_log::InfoFmt(
             "[Description] enabled mode={} trace={} rules={} owners={} hooks={}",
-            state.observeOnly ? "observe" : "apply",
-            static_cast<int>(state.trace),
-            state.phrases.count,
-            state.phrases.owners.size(),
+            cfg->observeOnly ? "observe" : "apply",
+            static_cast<int>(cfg->trace),
+            cfg->phrases.count,
+            cfg->phrases.owners.size(),
             installed
         );
 
-        if (state.trace) {
+        if (cfg->trace) {
             OptionalSource("string probe", [&] {
                 const MethodInfo* str = FindMethodInHierarchy(view, "SetDescription", 1);
                 CheckMethod(str, false, "System.Void", {"System.String"});
@@ -1248,31 +1301,12 @@ void Reset() {
     std::scoped_lock lock(state.configMutex);
     state.ready.store(false, std::memory_order_release);
     state.configLoaded = false;
-    state.observeOnly = false;
-    state.trace = false;
     state.hooksInstalled = false;
-    state.phrases = Phrases{};
+    SetConfigSnapshot(nullptr);
     state.methods.Clear();
     origins::Reset();
 
-    state.showOriginal = nullptr;
-    state.heightOriginal = nullptr;
-    state.refsOriginal = nullptr;
-    state.stringOriginal = nullptr;
-    state.renderOriginal = nullptr;
-    state.hoverOriginal = nullptr;
-    state.copyOriginal = nullptr;
-    state.cloneOriginal = nullptr;
-    state.choiceOriginal = nullptr;
-    state.suggestionOriginal = nullptr;
-    state.selectedOriginal = nullptr;
-    state.flattenOriginal = nullptr;
-    for (auto& fn : state.skillHeightOriginal) {
-        fn = nullptr;
-    }
-    for (auto& fn : state.skillOriginal) {
-        fn = nullptr;
-    }
+    // Keep *Original trampolines intact so any in-flight hook during shutdown still forwards safely.
     for (auto& klass : state.skillClass) {
         klass = nullptr;
     }

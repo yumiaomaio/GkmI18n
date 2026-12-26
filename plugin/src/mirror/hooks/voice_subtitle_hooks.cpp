@@ -33,6 +33,7 @@
 #include <initializer_list>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -638,13 +639,65 @@ vs::Playback<GcRef>& Playback() {
     return *playback;
 }
 
+struct PendingCatalog {
+    vs::Catalog catalog;
+    float fontSize = 32.0f;
+    V2 textPadding{28.0f, 16.0f};
+    float leftOffset = 40.0f;
+    float bubbleWidth = 520.0f;
+    float minBubbleWidth = 424.0f;
+    bool hasLayout = false;
+};
+
 std::mutex stateMutex;
+std::mutex catalogMutex;
+std::shared_ptr<const PendingCatalog> pendingCatalog;
+std::atomic<uint64_t> pendingCatalogGen{0};
+uint64_t appliedCatalogGen = 0; // Accessed on Unity main thread (or in Shutdown) only.
 bool catalogLoaded = false;
 bool hooksInstalled = false;
 const MethodInfo* isEndOrStop = nullptr;
 std::atomic<bool> listening{false};
 std::atomic<uint32_t> catalogLineCount{0};
 Clock::time_point nextTickTime{};
+
+void ApplyPendingCatalogOnMainThread() {
+    const uint64_t latest = pendingCatalogGen.load(std::memory_order_acquire);
+    if (latest == appliedCatalogGen) {
+        return;
+    }
+    std::shared_ptr<const PendingCatalog> snap;
+    {
+        std::scoped_lock lock(catalogMutex);
+        snap = pendingCatalog;
+    }
+    appliedCatalogGen = latest;
+
+    auto& playback = Playback();
+    auto& scene = Data();
+    if (!snap) {
+        playback.catalog = vs::Catalog{};
+        return;
+    }
+    playback.catalog = snap->catalog;
+    if (snap->hasLayout) {
+        const bool layoutChanged =
+            scene.fontSize != snap->fontSize ||
+            scene.textPadding.x != snap->textPadding.x ||
+            scene.textPadding.y != snap->textPadding.y ||
+            scene.leftOffset != snap->leftOffset ||
+            scene.bubbleWidth != snap->bubbleWidth ||
+            scene.minBubbleWidth != snap->minBubbleWidth;
+        scene.fontSize = snap->fontSize;
+        scene.textPadding = snap->textPadding;
+        scene.leftOffset = snap->leftOffset;
+        scene.bubbleWidth = snap->bubbleWidth;
+        scene.minBubbleWidth = snap->minBubbleWidth;
+        if (layoutChanged) {
+            scene.rebuild = true;
+        }
+    }
+}
 
 enum class EventKind {
     ViewReady,
@@ -2073,6 +2126,7 @@ void Tick() {
         Inbox().mainThread.load(std::memory_order_relaxed) != CurrentThreadIdValue()) {
         return;
     }
+    ApplyPendingCatalogOnMainThread();
     if (scheduleTap.screen && !IsPageEnabled(Page::Schedule)) {
         scheduleTap = {};
     }
@@ -2182,6 +2236,9 @@ void ScheduleTapHook(void* self, const MethodInfo* method) {
 
 void ViewInitializeHook(void* self, const MethodInfo* method) {
     viewInitializeOrig(self, method);
+    if (!listening.load(std::memory_order_acquire)) {
+        return;
+    }
     try {
         const int page = PageOf(self);
         if (page < 0) {
@@ -2198,6 +2255,9 @@ void ViewInitializeHook(void* self, const MethodInfo* method) {
 
 void PageToggleHook(void* self, bool shown, int32_t direction, const MethodInfo* method) {
     pageToggleOrig(self, shown, direction, method);
+    if (!listening.load(std::memory_order_acquire)) {
+        return;
+    }
     try {
         const int page = PageOf(self);
         if (page >= 0) {
@@ -2239,15 +2299,24 @@ void CaptureVisit(void* self, const char* phase) {
 
 void VisitStartHook(void* self, const MethodInfo* method) {
     visitStartOrig(self, method);
+    if (!listening.load(std::memory_order_acquire)) {
+        return;
+    }
     CaptureVisit(self, "start");
 }
 
 void VisitEndHook(void* self, const MethodInfo* method) {
     visitEndOrig(self, method);
+    if (!listening.load(std::memory_order_acquire)) {
+        return;
+    }
     CaptureVisit(self, "end");
 }
 
 void LeavePage(bool destroy) noexcept {
+    if (!listening.load(std::memory_order_acquire)) {
+        return;
+    }
     try {
         Post(Event(destroy ? EventKind::ScreenDestroyed : EventKind::PageHidden));
     } catch (const std::exception& error) {
@@ -2268,17 +2337,22 @@ void ScreenDestroyHook(void* self, const MethodInfo* method) {
 }
 
 void FreeLookHook(void* self, bool enabled, const MethodInfo* method) {
-    try {
-        Post(Event(enabled ? EventKind::UiHidden : EventKind::UiRestored));
-    } catch (const std::exception& error) {
-        WarnOnce(Diag().warnFreeLook, "FreeLookHook", error.what());
-    } catch (...) {
-        WarnOnce(Diag().warnFreeLook, "FreeLookHook", "unknown exception");
+    if (listening.load(std::memory_order_acquire)) {
+        try {
+            Post(Event(enabled ? EventKind::UiHidden : EventKind::UiRestored));
+        } catch (const std::exception& error) {
+            WarnOnce(Diag().warnFreeLook, "FreeLookHook", error.what());
+        } catch (...) {
+            WarnOnce(Diag().warnFreeLook, "FreeLookHook", "unknown exception");
+        }
     }
     freeLookOrig(self, enabled, method);
 }
 
 void CaptureActor(void* self) {
+    if (!listening.load(std::memory_order_acquire)) {
+        return;
+    }
     try {
         const int page = PageOf(self);
         if (page < 0 || !Data().getActor) {
@@ -2438,8 +2512,16 @@ bool LoadCatalog(
     const GakumasLocal::Vfs::OverlayVfs* vfs
 ) {
     std::scoped_lock lock(stateMutex);
-    catalogLoaded = false;
-    auto& scene = Data();
+    auto publish = [](std::shared_ptr<const PendingCatalog> next, uint32_t count, bool loaded) {
+        {
+            std::scoped_lock clock(catalogMutex);
+            pendingCatalog = std::move(next);
+            pendingCatalogGen.fetch_add(1, std::memory_order_release);
+        }
+        catalogLoaded = loaded;
+        catalogLineCount.store(count, std::memory_order_relaxed);
+    };
+
     try {
         std::string rawJson;
         if (vfs) {
@@ -2459,16 +2541,19 @@ bool LoadCatalog(
             if (!loaded) {
                 const std::string found = vfs->FindFileByName("home_voice_subtitles.json", 5);
                 if (found.empty() || !vfs->ReadFile(found, rawJson)) {
+                    publish(nullptr, 0u, false);
                     return false;
                 }
             }
         } else {
             const std::filesystem::path path = FindSubtitleConfigPath(localFilesDir);
             if (path.empty()) {
+                publish(nullptr, 0u, false);
                 return false;
             }
             std::ifstream stream(path, std::ios::binary);
             if (!stream) {
+                publish(nullptr, 0u, false);
                 return false;
             }
             rawJson.assign((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
@@ -2476,37 +2561,42 @@ bool LoadCatalog(
         const auto config = nlohmann::json::parse(rawJson);
         if (!config.value("enabled", true)) {
             engine_log::Info("[HomeVoice] disabled by home_voice_subtitles.json enabled=false");
+            publish(nullptr, 0u, false);
             return false;
         }
-        Playback().catalog.Load(config);
-        scene.fontSize = config.value("fontSize", 32.0f);
+        auto next = std::make_shared<PendingCatalog>();
+        next->catalog.Load(config);
+        next->fontSize = config.value("fontSize", 32.0f);
         if (config.contains("textPadding")) {
             const auto& padding = config.at("textPadding");
-            scene.textPadding = {padding.at(0).get<float>(), padding.at(1).get<float>()};
+            next->textPadding = {padding.at(0).get<float>(), padding.at(1).get<float>()};
         }
-        if (!std::isfinite(scene.fontSize) || scene.fontSize <= 0.0f ||
-            !std::isfinite(scene.textPadding.x) || !std::isfinite(scene.textPadding.y) ||
-            scene.textPadding.x < 0.0f || scene.textPadding.y < 0.0f) {
+        if (!std::isfinite(next->fontSize) || next->fontSize <= 0.0f ||
+            !std::isfinite(next->textPadding.x) || !std::isfinite(next->textPadding.y) ||
+            next->textPadding.x < 0.0f || next->textPadding.y < 0.0f) {
             throw std::runtime_error("invalid subtitle fontSize/textPadding");
         }
-        scene.leftOffset = config.value("leftOffset", 40.0f);
-        scene.bubbleWidth = config.value("bubbleWidth", 520.0f);
-        scene.minBubbleWidth = config.value("minBubbleWidth", (std::min)(424.0f, scene.bubbleWidth));
-        if (!std::isfinite(scene.leftOffset) || !std::isfinite(scene.minBubbleWidth) ||
-            !std::isfinite(scene.bubbleWidth) || scene.minBubbleWidth <= scene.textPadding.x ||
-            scene.minBubbleWidth > scene.bubbleWidth) {
+        next->leftOffset = config.value("leftOffset", 40.0f);
+        next->bubbleWidth = config.value("bubbleWidth", 520.0f);
+        next->minBubbleWidth = config.value("minBubbleWidth", (std::min)(424.0f, next->bubbleWidth));
+        if (!std::isfinite(next->leftOffset) || !std::isfinite(next->minBubbleWidth) ||
+            !std::isfinite(next->bubbleWidth) || next->minBubbleWidth <= next->textPadding.x ||
+            next->minBubbleWidth > next->bubbleWidth) {
             throw std::runtime_error("invalid subtitle leftOffset/minBubbleWidth/bubbleWidth");
         }
-        catalogLoaded = true;
-        catalogLineCount.store(static_cast<uint32_t>(Playback().catalog.lines.size()), std::memory_order_relaxed);
+        next->hasLayout = true;
+        const size_t lineCount = next->catalog.lines.size();
+        const bool showMissing = next->catalog.showCueWhenMissing;
+        publish(std::move(next), static_cast<uint32_t>(lineCount), true);
         engine_log::InfoFmt(
             "[HomeVoice] catalog loaded: lines={} showCueWhenMissing={}",
-            Playback().catalog.lines.size(),
-            static_cast<int>(Playback().catalog.showCueWhenMissing)
+            lineCount,
+            static_cast<int>(showMissing)
         );
         return true;
     } catch (const std::exception& error) {
         engine_log::ErrorFmt("[HomeVoice] catalog load error: {}", error.what());
+        publish(nullptr, 0u, false);
         return false;
     }
 }
@@ -2619,6 +2709,12 @@ void Shutdown() {
     home.ReleaseAll();
     extra.Detach();
     extra.nativeTemplate.Set();
+    {
+        std::scoped_lock clock(catalogMutex);
+        pendingCatalog.reset();
+        const uint64_t gen = pendingCatalogGen.fetch_add(1, std::memory_order_release) + 1;
+        appliedCatalogGen = gen;
+    }
     playback.catalog = vs::Catalog{};
 
     scheduleTap = {};
@@ -2630,24 +2726,7 @@ void Shutdown() {
     catalogLoaded = false;
     catalogLineCount.store(0, std::memory_order_relaxed);
     hooksInstalled = false;
-
-    actorLateUpdateOrig = nullptr;
-    qualityUpdateOrig = nullptr;
-    viewInitializeOrig = nullptr;
-    actorLoadOrig = nullptr;
-    topActorLoadOrig = nullptr;
-    screenDestroyOrig = nullptr;
-    screenInactiveOrig = nullptr;
-    scheduleTapOrig = nullptr;
-    visitStartOrig = nullptr;
-    visitEndOrig = nullptr;
-    pageToggleOrig = nullptr;
-    freeLookOrig = nullptr;
-    playOrig = nullptr;
-    stopOrig = nullptr;
-    resetOrig = nullptr;
-    playWithOrig = nullptr;
-    playedOrig = nullptr;
+    // Keep all 17 *Orig trampolines intact so live detours during process teardown still forward safely.
 }
 
 } // namespace GkmLocalization::MirrorHooks::VoiceSubtitle

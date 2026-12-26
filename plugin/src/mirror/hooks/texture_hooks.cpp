@@ -75,9 +75,14 @@ std::unordered_set<std::string, TextUtil::TransparentStringHash, TextUtil::Trans
     missedTextureNames;
 
 std::string NormalizeKey(const std::filesystem::path& path) {
-    std::string key = path.lexically_normal().generic_string();
+    std::string key = TextUtil::WideToUtf8(path.lexically_normal().generic_wstring());
     std::replace(key.begin(), key.end(), '\\', '/');
     return key;
+}
+
+std::string_view BaseNameUtf8(std::string_view value) noexcept {
+    const size_t pos = value.find_last_of("/\\");
+    return (pos == std::string_view::npos) ? value : value.substr(pos + 1);
 }
 
 bool IsHexHashPart(std::string_view value) noexcept {
@@ -111,7 +116,7 @@ std::vector<std::string_view> SplitView(std::string_view value, char delimiter) 
 }
 
 std::string GetPortableSactxTextureName(std::string_view objectName) {
-    std::string fileName = std::filesystem::path(objectName).filename().generic_string();
+    std::string fileName(BaseNameUtf8(objectName));
     if (fileName.ends_with(".png")) {
         fileName.resize(fileName.size() - 4);
     }
@@ -140,9 +145,7 @@ std::string GetPortableSactxTextureName(std::string_view objectName) {
 }
 
 TextureCategory GetTextureCategory(std::string_view textureName) {
-    const std::string lower = TextUtil::AsciiToLower(
-        std::filesystem::path(textureName).filename().generic_string()
-    );
+    const std::string lower = TextUtil::AsciiToLower(BaseNameUtf8(textureName));
     if (lower.starts_with("img")) {
         return TextureCategory::Image;
     }
@@ -321,11 +324,11 @@ void AppendRecursiveCandidates(
                     continue;
                 }
                 const auto& path = entry.path();
-                if (TextUtil::AsciiToLower(path.extension().generic_string()) != ".png") {
+                if (TextUtil::AsciiToLower(TextUtil::WideToUtf8(path.extension().wstring())) != ".png") {
                     continue;
                 }
-                const std::string fileName = path.filename().generic_string();
-                const std::string stemName = path.stem().generic_string();
+                const std::string fileName = TextUtil::WideToUtf8(path.filename().wstring());
+                const std::string stemName = TextUtil::WideToUtf8(path.stem().wstring());
                 built[fileName].emplace_back(path);
                 if (stemName != fileName) {
                     built[stemName].emplace_back(path);
@@ -362,19 +365,19 @@ std::vector<std::filesystem::path> FindCandidates(std::string_view textureName) 
         return candidates;
     }
 
-    const std::filesystem::path assetPath(textureName);
-    const std::string fileName = assetPath.filename().generic_string();
+    const std::filesystem::path assetPath(TextUtil::Utf8ToWide(textureName));
+    const std::string fileName(BaseNameUtf8(textureName));
     const std::filesystem::path basePath = root / CategoryDirName(GetTextureCategory(fileName));
 
     AddCandidate(candidates, basePath / assetPath);
     if (assetPath.has_parent_path()) {
-        AddCandidate(candidates, basePath / fileName);
+        AddCandidate(candidates, basePath / std::filesystem::path(TextUtil::Utf8ToWide(fileName)));
     }
     AppendRecursiveCandidates(basePath, fileName, candidates);
 
     const std::string portableName = GetPortableSactxTextureName(fileName);
     if (!portableName.empty()) {
-        AddCandidate(candidates, basePath / portableName);
+        AddCandidate(candidates, basePath / std::filesystem::path(TextUtil::Utf8ToWide(portableName)));
         AppendRecursiveCandidates(basePath, portableName, candidates);
     }
     return candidates;
@@ -389,14 +392,15 @@ void* LoadLocalTexture2D(const std::filesystem::path& path) {
     const std::string cacheKey = NormalizeKey(path);
     {
         Il2CppGcHandle existingHandle = 0;
+        void* cached = nullptr;
         {
             std::scoped_lock lock(textureMutex);
             if (const auto it = loadedTextureHandles.find(cacheKey); it != loadedTextureHandles.end()) {
                 existingHandle = it->second;
+                cached = GetHandleTarget(existingHandle);
             }
         }
         if (existingHandle) {
-            void* cached = GetHandleTarget(existingHandle);
             if (cached && IsNativeObjectAlive(cached)) {
                 return cached;
             }
@@ -436,7 +440,11 @@ void* LoadLocalTexture2D(const std::filesystem::path& path) {
 
     const bool loaded = Il2Cpp::CallStatic<bool>(methods.imageLoadImage, texture, fileBytes, false);
     if (!loaded) {
-        Runtime::Log(GKM_PLUGIN_LOG_WARN, "ImageConversion.LoadImage failed for '{}'.", path.string());
+        Runtime::Log(
+            GKM_PLUGIN_LOG_WARN,
+            "ImageConversion.LoadImage failed for '{}'.",
+            TextUtil::WideToUtf8(path.wstring())
+        );
         return nullptr;
     }
 

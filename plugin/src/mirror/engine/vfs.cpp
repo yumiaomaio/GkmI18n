@@ -161,13 +161,12 @@ bool OverlayVfs::Mount(
         if (!MountArchiveOnly(candidateZip)) {
             EngineLog::WarnFmt("OverlayVfs: failed to mount archive '{}'; falling back to loose files.",
                 Misc::ToUTF8(candidateZip.wstring()));
-        } else {
-            // Re-attach loose layers alongside mounted archive.
-            rootDir_ = rootDir;
-            localFilesDir_ = localFilesDir;
-            if (!rootDir.empty()) {
-                overrideDir_ = rootDir / L"overrides";
-            }
+        }
+        // Always restore loose layers after MountArchiveOnly() (which calls Unmount() first).
+        rootDir_ = rootDir;
+        localFilesDir_ = localFilesDir;
+        if (!rootDir.empty()) {
+            overrideDir_ = rootDir / L"overrides";
         }
     }
 

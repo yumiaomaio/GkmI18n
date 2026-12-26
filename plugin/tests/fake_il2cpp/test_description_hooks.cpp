@@ -771,10 +771,20 @@ void TestSourcesInheritanceAndIcfGuard() {
     showDetour(activeCtx.expectedView, copiedList, activeCtx.expectedDict, nullptr);
     CHECK(activeCtx.seenShow == copiedList);
 
+    // Hot-reload via LoadConfig() while hooks are installed must preserve active ordering.
+    CHECK(Description::LoadConfig(fx.LocalFilesDir()));
+    Origins::Register(
+        owner,
+        {nullptr, tok, plain, val},
+        {nullptr, rt.ReadField<void*>(tok, "text_"), rt.ReadField<void*>(plain, "text_"), rt.ReadField<void*>(val, "text_")}
+    );
+    showDetour(activeCtx.expectedView, list, activeCtx.expectedDict, nullptr);
+    CHECK(activeCtx.seenShow != list);
+
     // Reset releases all weak handles cleanly.
     Description::Reset();
     CHECK(rt.GetLiveHandleCount() == 0);
-    std::printf("PASS description provenance, copy/clone, caller scopes, ICF x297 guard, GC\n");
+    std::printf("PASS description provenance, copy/clone, caller scopes, ICF x297 guard, reload, GC\n");
 }
 
 } // namespace

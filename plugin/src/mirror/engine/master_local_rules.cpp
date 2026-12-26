@@ -121,6 +121,10 @@ namespace GakumasLocal::MasterLocal {
         }
 
         bool GetItemRule(Json& fullData, ItemRule& itemRule) {
+            if (!fullData.is_object() || !fullData.contains("rules") || !fullData["rules"].is_object() ||
+                !fullData["rules"].contains("primaryKeys") || !fullData.contains("data")) {
+                return false;
+            }
             auto& primaryKeys = fullData["rules"]["primaryKeys"];
             auto& transData = fullData["data"];
             if (!primaryKeys.is_array()) return false;
@@ -180,49 +184,62 @@ namespace GakumasLocal::MasterLocal {
                 const auto& currLocalValue = data[mainLocalKey];
                 const auto currUniqueKey = mainBaseUniqueKey + mainLocalKey;
                 if (tableLocalData.GetMainKeyType(mainLocalKey) == JsonValueType::JVT_ArrayString) {
-                    tableLocalData.transStrListData.emplace(currUniqueKey, ArrayStrJsonToVec(currLocalValue));
-                } else {
+                    if (currLocalValue.is_array()) {
+                        tableLocalData.transStrListData.emplace(currUniqueKey, ArrayStrJsonToVec(currLocalValue));
+                    }
+                } else if (currLocalValue.is_string()) {
                     tableLocalData.Add(currUniqueKey, currLocalValue);
                 }
             }
 
             for (const auto& [subLocalParentKey, subLocalSubKeys] : tableLocalData.itemRule.subLocalKey) {
                 if (!data.contains(subLocalParentKey)) continue;
+                const auto& subParentValue = data[subLocalParentKey];
                 const std::string subBaseUniqueKey = mainBaseUniqueKey + subLocalParentKey + '|';
-                const auto subValueType = CheckJsonValueType(data[subLocalParentKey]);
+                const auto subValueType = CheckJsonValueType(subParentValue);
                 if (subValueType != JsonValueType::JVT_NeedMore_EmptyArray) {
                     tableLocalData.mainKeyType.emplace(subLocalParentKey, subValueType);
                 }
                 switch (subValueType) {
                     case JsonValueType::JVT_Object: {
                         for (const auto& localSubKey : subLocalSubKeys) {
+                            if (!subParentValue.contains(localSubKey)) continue;
+                            const auto& subVal = subParentValue[localSubKey];
                             const std::string currLocalUniqueKey = subBaseUniqueKey + localSubKey;
                             if (tableLocalData.GetSubKeyType(subLocalParentKey, localSubKey) ==
                                 JsonValueType::JVT_ArrayString) {
-                                tableLocalData.transStrListData.emplace(
-                                    currLocalUniqueKey,
-                                    ArrayStrJsonToVec(data[subLocalParentKey][localSubKey]));
-                            } else {
-                                tableLocalData.Add(currLocalUniqueKey, data[subLocalParentKey][localSubKey]);
+                                if (subVal.is_array()) {
+                                    tableLocalData.transStrListData.emplace(
+                                        currLocalUniqueKey,
+                                        ArrayStrJsonToVec(subVal));
+                                }
+                            } else if (subVal.is_string()) {
+                                tableLocalData.Add(currLocalUniqueKey, subVal);
                             }
                         }
                     } break;
                     case JsonValueType::JVT_ArrayObject: {
                         int currIndex = 0;
-                        for (const auto& obj : data[subLocalParentKey]) {
-                            for (const auto& localSubKey : subLocalSubKeys) {
-                                std::string currLocalUniqueKey = subBaseUniqueKey;
-                                currLocalUniqueKey.push_back('[');
-                                currLocalUniqueKey.append(std::to_string(currIndex));
-                                currLocalUniqueKey.append("]|");
-                                currLocalUniqueKey.append(localSubKey);
+                        for (const auto& obj : subParentValue) {
+                            if (obj.is_object()) {
+                                for (const auto& localSubKey : subLocalSubKeys) {
+                                    if (!obj.contains(localSubKey)) continue;
+                                    const auto& subVal = obj[localSubKey];
+                                    std::string currLocalUniqueKey = subBaseUniqueKey;
+                                    currLocalUniqueKey.push_back('[');
+                                    currLocalUniqueKey.append(std::to_string(currIndex));
+                                    currLocalUniqueKey.append("]|");
+                                    currLocalUniqueKey.append(localSubKey);
 
-                                if (tableLocalData.GetSubKeyType(subLocalParentKey, localSubKey) ==
-                                    JsonValueType::JVT_ArrayString) {
-                                    tableLocalData.transStrListData.emplace(
-                                        currLocalUniqueKey, ArrayStrJsonToVec(obj[localSubKey]));
-                                } else if (obj[localSubKey].is_string()) {
-                                    tableLocalData.Add(currLocalUniqueKey, obj[localSubKey]);
+                                    if (tableLocalData.GetSubKeyType(subLocalParentKey, localSubKey) ==
+                                        JsonValueType::JVT_ArrayString) {
+                                        if (subVal.is_array()) {
+                                            tableLocalData.transStrListData.emplace(
+                                                currLocalUniqueKey, ArrayStrJsonToVec(subVal));
+                                        }
+                                    } else if (subVal.is_string()) {
+                                        tableLocalData.Add(currLocalUniqueKey, subVal);
+                                    }
                                 }
                             }
                             currIndex++;
