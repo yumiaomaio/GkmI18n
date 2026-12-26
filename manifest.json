@@ -1,12 +1,14 @@
 {
-  "enabled": false,
+  "enabled": true,
   "status": "active",
-  "version": "",
+  "version": "2026.12.26",
   "abiVersion": 1,
-  "sha256": "",
-  "urls": [],
+  "sha256": "88efa4ecdcfaa39ce8007ffafabf919f2060cac5da014cfcd71bc99dc35bbf78",
+  "urls": [
+    "https://github.com/yumiaomaio/GkmI18n/releases/download/2026.12.26/GkmI18n-2026.12.26.zip"
+  ],
   "changelog": {
-    "zh": "",
-    "en": ""
+    "zh": "同步上游 gkms-localify-dmm 3.6.5，并包含日常稳定性与兼容性修复。",
+    "en": "Synced with upstream gkms-localify-dmm 3.6.5 with routine stability and compatibility fixes."
   }
 }
