@@ -103,6 +103,7 @@ void TestOverlayPrecedenceAndEngineLoaders() {
         {"GakumasTranslationData/local-files/localization.json", R"({"hello":"你好ZIP","only_zip":"仅压缩包"})"},
         {"GakumasTranslationData/local-files/genericTrans/ui.json", R"({"btn_ok":"确认"})"},
         {"GakumasTranslationData/local-files/genericTrans/lyrics/home_voice_subtitles.json", R"({"enabled":true,"lines":{}})"},
+        {"GakumasTranslationData/local-files/genericTrans/pCardTypes.json", R"({"i_card-test-1-000":"常"})"},
         {"GakumasTranslationData/local-files/masterTrans/ProduceCard.json", masterJson},
         {"GakumasTranslationData/local-files/resource/adv_001.txt", "ZIP ADV SCRIPT 001"},
         {"GakumasTranslationData/local-files/resource/adv_002.txt", "ZIP ADV SCRIPT 002"},
@@ -129,6 +130,7 @@ void TestOverlayPrecedenceAndEngineLoaders() {
     CHECK(textDict.GetI18n("hello", &out) && out == "你好OVERRIDE");
     CHECK(textDict.GetI18n("only_zip", &out) && out == "仅压缩包");
     CHECK(textDict.GetGenericText("btn_ok", &out) && out == "确认");
+    CHECK(!textDict.GetGenericText("i_card-test-1-000", &out));
 
     // Verify ResourceIndex builds from VFS (<1ms) and reads both overridden and pure-ZIP scripts.
     GakumasLocal::Local::ResourceIndex resIdx;

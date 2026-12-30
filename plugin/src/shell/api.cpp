@@ -136,7 +136,18 @@ int32_t Init(const GkmPluginHost* host, const char* rootDir) {
     Runtime::Initialize(*host, rootDir);
 
     const std::filesystem::path configPath = ConfigFilePath();
-    if (!Config::LoadFromFile(configPath)) {
+    const bool configLoaded = Config::LoadFromFile(configPath);
+    {
+        std::error_code comicEc;
+        const auto root = Runtime::GetRootDir();
+        const bool comicsPresent =
+            std::filesystem::is_directory(root / L"texture2d" / L"image" / L"comic" / L"1ko", comicEc) ||
+            std::filesystem::is_directory(root / L"texture2d" / L"image" / L"comic" / L"4ko", comicEc);
+        if (comicsPresent && Config::ReplaceTexture()) {
+            Config::MigrateComicTextureDefault(true);
+        }
+    }
+    if (!configLoaded) {
         (void)Config::SaveToFile(configPath);
     }
 
@@ -317,12 +328,12 @@ int32_t SaveSettings() {
 }
 
 uint32_t GetStatusRowCount() {
-    return 2u;
+    return 3u;
 }
 
 int32_t GetStatusRow(uint32_t index, GkmPluginStatusRow* outRow) {
-    if (!outRow || index >= 2u) {
-        return index >= 2u ? GKM_PLUGIN_NOT_FOUND : GKM_PLUGIN_INVALID_ARGUMENT;
+    if (!outRow || index >= 3u) {
+        return index >= 3u ? GKM_PLUGIN_NOT_FOUND : GKM_PLUGIN_INVALID_ARGUMENT;
     }
     if (outRow->structSize != 0 && outRow->structSize < sizeof(GkmPluginStatusRow)) {
         return GKM_PLUGIN_INVALID_ARGUMENT;
@@ -371,6 +382,43 @@ int32_t GetStatusRow(uint32_t index, GkmPluginStatusRow* outRow) {
         outRow->actionBusy = anyBusy ? 1 : 0;
 
         if (upd.activeDownloadKind == Data::Updater::DownloadKind::Data) {
+            outRow->showProgress = 1;
+            outRow->progress = upd.downloadProgress;
+            std::string pZh;
+            std::string pEn;
+            FormatPhaseText(upd.activeDownloadPhase, upd.downloadProgress, pZh, pEn);
+            CopyCString(outRow->progressTextZh, sizeof(outRow->progressTextZh), pZh);
+            CopyCString(outRow->progressTextEn, sizeof(outRow->progressTextEn), pEn);
+        } else {
+            outRow->progress = -1.0f;
+        }
+        return GKM_PLUGIN_OK;
+    }
+
+    if (index == 2u) {
+        CopyCString(outRow->id, sizeof(outRow->id), "comic_pack");
+        CopyCString(outRow->labelZh, sizeof(outRow->labelZh), "漫画贴图");
+        CopyCString(outRow->labelEn, sizeof(outRow->labelEn), "Comics");
+
+        std::string verZh = upd.comicVersion.empty() ? "未安装" : upd.comicVersion;
+        std::string verEn = upd.comicVersion.empty() ? "Not Installed" : upd.comicVersion;
+        if (upd.comicUpdatePending && !upd.stagedComicVersion.empty()) {
+            verZh += "→" + upd.stagedComicVersion;
+            verEn += "→" + upd.stagedComicVersion;
+        }
+        CopyCString(outRow->valueZh, sizeof(outRow->valueZh), verZh);
+        CopyCString(outRow->valueEn, sizeof(outRow->valueEn), verEn);
+
+        const std::string stateZh = Config::EnableComicTextures() ? "已启用漫画替换" : "漫画替换已关闭";
+        const std::string stateEn = Config::EnableComicTextures() ? "Comic replacement on" : "Comic replacement off";
+        CopyCString(outRow->badgeZh, sizeof(outRow->badgeZh), stateZh);
+        CopyCString(outRow->badgeEn, sizeof(outRow->badgeEn), stateEn);
+
+        CopyCString(outRow->actionLabelZh, sizeof(outRow->actionLabelZh), "更新");
+        CopyCString(outRow->actionLabelEn, sizeof(outRow->actionLabelEn), "Update");
+        outRow->actionBusy = anyBusy ? 1 : 0;
+
+        if (upd.activeDownloadKind == Data::Updater::DownloadKind::Comic) {
             outRow->showProgress = 1;
             outRow->progress = upd.downloadProgress;
             std::string pZh;
@@ -435,6 +483,12 @@ int32_t InvokeAction(const char* actionId) {
     if (std::strcmp(actionId, "texture_pack") == 0) {
         if (Data::Updater::CheckForTextureUpdateAsync(true)) {
             Runtime::Toast("loc-texture-update", "已发起贴图包更新检查", GKM_PLUGIN_TONE_NEUTRAL, 1800);
+        }
+        return GKM_PLUGIN_OK;
+    }
+    if (std::strcmp(actionId, "comic_pack") == 0) {
+        if (Data::Updater::CheckForComicUpdateAsync(true)) {
+            Runtime::Toast("loc-comic-update", "已发起漫画包更新检查", GKM_PLUGIN_TONE_NEUTRAL, 1800);
         }
         return GKM_PLUGIN_OK;
     }

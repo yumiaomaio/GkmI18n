@@ -20,6 +20,9 @@ int InstallHooks();
 // Clears directory scan cache, negative lookup cache, and loaded handle pins so updated PNGs reload live.
 void ClearCaches() noexcept;
 
+// Marks texture caches stale; Unity handles are released on the next game-thread lookup.
+void RequestRefresh() noexcept;
+
 // Frees all cached texture GCHandles and clears caches/metadata.
 void Reset() noexcept;
 

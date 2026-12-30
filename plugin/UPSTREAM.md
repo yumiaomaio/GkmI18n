@@ -4,8 +4,8 @@
 
 | Component | Repository | Version / Tag | Commit / Reference | License |
 | --- | --- | --- | --- | --- |
-| Localization engine & hooks | `gkms-localify-dmm` | `v3.6.5` | `1e1882b824847e64dabf3bcca0608c01631f29b1` (`1e1882b`) | GPLv3 |
-| Translation data | `GakumasTranslationData` | `v2.3.77` | `v2.3.77` | Upstream data repo |
+| Localization engine & hooks | `gkms-localify-dmm` | `v3.6.6` | `56957a62b6093de08377a9fb5f5fa5f339b16bd9` (`56957a6`) | GPLv3 |
+| Translation data | `GakumasTranslationData` | `v2.3.81` | `v2.3.81` | Upstream data repo |
 
 ## Two-Zone Repository Layout
 
@@ -16,19 +16,19 @@ This package is split into two strictly separated source zones so future upstrea
    - Owns the C ABI boundary (`include/gkmlocalization/abi.h`), single exported entry point (`GkmLocalizationGetApi`), host bridge (logging, hook registration, notify/toast/confirm dialogs), lock-free settings bitmask and atomic JSON persistence, injectable `Il2CppApi` table, WinHTTP + streaming `miniz` updater, and `MirrorEntry` lifecycle dispatch.
    - Contains **no** copied upstream code and zero dependency on `src/mirror/` except via `src/shell/mirror_hooks_entry.hpp`.
 
-2. **`src/mirror/` — Upstream-Faithful Mirror (`gkms-localify-dmm` v3.6.5)**
+2. **`src/mirror/` — Upstream-Faithful Mirror (`gkms-localify-dmm` v3.6.6)**
    - `src/mirror/engine/` compiles standalone into `gkms_localization_mirror_engine` (zero dependency on `src/shell/` or Unity/IL2CPP).
    - `src/mirror/hooks/` adapts upstream hook logic to `GkmLocalization::Il2Cpp`, `HookBridge`, `Config`, and host-forwarded `onAdvPlay` / `onAdvStop`.
    - Preserves upstream module boundaries, function/class names, branch ordering, and upstream quirks (such as `generic.split.json` clearing prior splits and `genericTrans/**/*.split.json` loading into both `genericSplitText` and `genericText`) so future diffs against upstream remain clean.
    - **Local Patch Rule:** Every intentional deviation from upstream inside `src/mirror/` is annotated inline with `// LOCAL PATCH: <reason>` and listed in the table below.
 
-## Area Mapping (`upstream-v365` -> `gkms-localization`)
+## Area Mapping (`upstream-v366` -> `gkms-localization`)
 
 ### A1. Text Dictionary, Formatting, i18n & ADV Resources
 | Upstream File / Symbols (`src/GakumasLocalify/`) | Mirror File / Symbols | Notes |
 | --- | --- | --- |
 | `string_parser/StringParser.{hpp,cpp}` (`ParseItems::{parse, ToFmtString, GetFlagValues, MergeText, GetFlagCount}`), `Misc.cpp` (`ToUTF16`, `ToUTF8`, `stringFormatString`, `split`, `split_once`) | `src/mirror/engine/string_parser.{hpp,cpp}` | Exact `{n}` / 0..24-arg behavior preserved (`std::vformat` + Windows UTF conversion). |
-| `Local.{h,cpp}` (`IsTranslated`, `LoadData`, `GetI18n`, `GetGenericText`, `ProcessGenericTextLabels`, `IsPureStringValue`, `SplitByTags`, `ReplaceNumberComma`, `GetSplitTagsTranslationFull`, `GetResourceText`) | `src/mirror/engine/local.{hpp,cpp}` (`Local::TextDictionary`, `Local::ResourceIndex`, free helpers) | Exact load order; skips `home_voice_subtitles.json`; preserves `*.split.json` double-load quirk. |
+| `Local.{h,cpp}` (`IsTranslated`, `LoadData`, `GetI18n`, `GetGenericText`, `ProcessGenericTextLabels`, `IsPureStringValue`, `SplitByTags`, `ReplaceNumberComma`, `GetSplitTagsTranslationFull`, `GetResourceText`) | `src/mirror/engine/local.{hpp,cpp}` (`Local::TextDictionary`, `Local::ResourceIndex`, free helpers) | Exact load order; skips `home_voice_subtitles.json` and `pCardTypes.json`; preserves `*.split.json` double-load quirk. |
 | `Hook.cpp` (`I18nHelper_SetValue`, `TMP_Text_set_text`, `TMP_Text_SetText_{1,2}`, `TMP_Text_PopulateTextBackingArray`, `TMP_Text_SetCharArray`, `TextMeshProUGUI_Awake`, `UIText_set_text`, `TextField_set_value`, `OctoResourceLoader_LoadFromCacheOrDownload`) | `src/mirror/hooks/text_hooks.{hpp,cpp}` | `Octo.OnDownloadProgress.Invoke` skipped (ICF x62). `UI_I18n_GetOrDefault` remains disabled. |
 
 ### A2. Master Table Localization
@@ -63,18 +63,18 @@ This package is split into two strictly separated source zones so future upstrea
 | `VoiceSubtitle.hpp` (`IsVoice`, `Catalog::{Load, Lookup}`, `PlayContext`, `PlayScope`, `Scene`, `Playback<PlayerRef>`) | `src/mirror/engine/voice_subtitle.{hpp,cpp}` | Zero-alloc `Lookup(std::string_view)` via `TextMap`. |
 | `VoiceBubbleLayout.hpp` (`Page`, `Enabled`, `Identify`, `Matches`, `ScheduleTap`, `Rect`, `Anchor`, `CenteredAbove`, `Dearness`, `Costume`, `CostumePlacement`, `Schedule`, `Login`, `Viewport`) | `src/mirror/engine/voice_bubble_layout.hpp` | Decoupled from `Config::bubble*` via `BubbleConfig` struct / `EnabledFn`. |
 | `config/BubbleSettings.hpp` (6 toggles) | `src/shell/config.{hpp,cpp}` | Packed into lock-free `std::atomic<uint32_t>` bitmask. |
-| `HomeVoiceSubtitle.hpp` + `VoiceScreens.inl` (17 screen/tick/audio hooks) | `src/mirror/hooks/voice_subtitle_hooks.{hpp,cpp}` (`VoiceSubtitle::{LoadCatalog, InstallHooks, OnNativeDialogue, Shutdown}`) | Reads `home_voice_subtitles.json` (primary + fallback search); no direct `ADVEngine` hooks. |
+| `HomeVoiceSubtitle.hpp` + `HomeVoiceBubblePng.hpp` + `VoiceScreens.inl` (17 screen/tick/audio hooks) | `src/mirror/hooks/voice_subtitle_hooks.{hpp,cpp}` (`VoiceSubtitle::{LoadCatalog, InstallHooks, OnNativeDialogue, Shutdown}`) | Reads `home_voice_subtitles.json` (primary + fallback search); embedded PNG glass bubble with native blur and semi-transparent fallback (`CheckGlass`); no direct `ADVEngine` hooks. |
 
 ### A7. Texture Replacement (Unity 6 Active Path)
 | Upstream File / Symbols (`src/GakumasLocalify/`) | Mirror File / Symbols | Notes |
 | --- | --- | --- |
-| `HookTexture.cpp` + `Hook.cpp` (`CanvasRenderer_SetTexture`) | `src/mirror/hooks/texture_hooks.{hpp,cpp}` | Active Unity 6 path only (`CanvasRenderer.SetTexture`); checks `<rootDir>/texture2d` then `<localFilesDir>/texture2d`. |
+| `HookTexture.cpp` + `Hook.cpp` (`CanvasRenderer_SetTexture`) | `src/mirror/hooks/texture_hooks.{hpp,cpp}` | Active Unity 6 path only (`CanvasRenderer.SetTexture`); checks `<rootDir>/texture2d` then `<localFilesDir>/texture2d`; routes `img_general_comic_` / `img_general_comic4_` to `image/comic/{1ko,4ko}` when `enable_comic_textures` is on; revision-based cache refresh runs on the game thread. |
 
 ### A8. Data Layout, Lifecycle & Updater Contract
 | Upstream Area | Mirror / Shell File | Notes |
 | --- | --- | --- |
 | `Plugin.cpp` / `Hook.cpp` install & reload glue | `src/mirror/hooks/mirror_state.{hpp,cpp}`, `src/mirror/hooks/mirror_entry.cpp` | Registers `MirrorEntry::AutoRegister`; wires `EngineLog::SetSink` and `ExternalTranslatedPredicate` prior to hook install; loads data on managed worker thread. |
-| `resourceUpdate/resourceUpdate.cpp` | `src/shell/data/{version,http,zip_archive,updater}.{hpp,cpp}` | Clean-room rewrite: WinHTTP `Content-Length` check, streaming `miniz` extraction with traversal/quota guards, staging + backup + rollback, mutually exclusive `onConfirm`/`onDismiss`. |
+| `resourceUpdate/{resourceUpdate.cpp,ResourceSource.hpp,TexturePacks.hpp}` | `src/shell/data/{version,http,zip_archive,updater}.{hpp,cpp}` | Clean-room rewrite: WinHTTP `Content-Length` check, streaming `miniz` extraction with traversal/quota guards, staging + backup + rollback, mutually exclusive `onConfirm`/`onDismiss`; split base (`texture2d.zip`) and comic (`texture2d-comic.zip`) feeds with legacy URL migration and base-update comic preservation. |
 | `utils/{text_spacing,voice_subtitle,description_order,description_adapter}_test.cpp` | `tests/differential/*` (L1) & `tests/fake_il2cpp/*` (L2) | Pure parity, direct unmodified upstream differential checks, real-data checks, and offline Fake-IL2CPP hook tests. |
 
 ## Intentional Deviations (`// LOCAL PATCH:`)
@@ -97,6 +97,12 @@ This package is split into two strictly separated source zones so future upstrea
 | `src/mirror/hooks/texture_hooks.cpp` | `scannedRoots`, `missedTextureNames` | `CallStatic<bool>` for `IsNativeObjectAlive`, separate `scannedRoots` set so empty dirs are scanned once, negative-lookup cache cleared on reload. |
 | `src/mirror/hooks/description_hooks.cpp` | `Il2Cpp::GetApi()`, `GcRef`, exception guards | Uses injectable Unity 6 `uintptr_t` handles, `std::format` logging, `Config` toggles, and `try/catch` guards on every detour; preserves ICF x297 class-identity guard on `ProduceSkill.get_DescriptionList`. |
 | `src/mirror/hooks/voice_subtitle_hooks.cpp` | `OnNativeDialogue`, `GcRef`, `MetadataCache` | Uses injectable Unity 6 `uintptr_t` handles, `Config` lock-free bitmask, clearable metadata cache, primary+fallback catalog search, exception guards, and host-forwarded `OnNativeDialogue`. |
+| `src/mirror/hooks/voice_subtitle_hooks.cpp` | `MakeBubbleSprite`, `LoadBubbleTexture`, `SelectBubbleSprites`, `GlassFallback`, `Bubble::CheckGlass`, `RoundedBackground` | Ports v3.6.6 bubble glass (`home_voice_bubble_png.hpp`); writes `_alphaSoftness` through the injectable `field_set_value` binding with offset fallback. |
+| `src/mirror/engine/local.cpp` | `pCardTypes.json` skip in VFS loader | Upstream only has the loose-file loader; the plugin's `local-files.zip` VFS path skips the same dedicated files. |
+| `src/shell/il2cpp/api.{hpp,cpp}`, `tests/fake_il2cpp/` | `field_set_value` | Optional `il2cpp_field_set_value` binding needed for the v3.6.6 bubble `_alphaSoftness` write; fake runtime implements it for tests. |
+| `src/shell/host/config.{hpp,cpp}` | `EnableComicTextures`, URL normalization, `MigrateComicTextureDefault` | Plugin-owned split texture feed defaults; legacy `gkms_texture_data` URLs map to `gkms_texture_base`; existing comic directories enable the new toggle once when the key is absent. |
+| `src/shell/data/updater.{hpp,cpp}` | `DownloadKind::Comic`, `InstallComicArchive*`, `ParseComicReleaseJson`, comic status row | Clean-room split-pack support: base updates preserve `texture2d/image/comic/`, comic updates only replace that directory, comic checks are manual by default. |
+| `src/mirror/hooks/texture_hooks.cpp` | `RequestRefresh`, `ApplyPendingRefresh`, comic routing | Update workers only bump a revision atomic; GCHandle release happens on the next game-thread lookup. Comic misses are not cached while comic replacement is disabled. |
 
 ## Third-Party Dependencies
 
@@ -107,7 +113,7 @@ This package is split into two strictly separated source zones so future upstrea
 
 ## Agent Sync & Verification Checklist
 
-1. Inspect the upstream diff between `1e1882b` and the target release in a detached upstream worktree.
+1. Inspect the upstream diff between `56957a6` and the target release in a detached upstream worktree.
 2. Port changes into `src/mirror/engine/` and `src/mirror/hooks/`, keeping upstream structure intact and updating all `// LOCAL PATCH:` markers and tables in this file.
 3. Build Release with `/W4` (0 warnings, 0 errors):
    `cmake -S . -B build && cmake --build build --config Release --parallel`
@@ -120,4 +126,5 @@ This package is split into two strictly separated source zones so future upstrea
    - **Startup & Settings**: plugin loads cleanly, 8th Localization section toggles persist, no log errors or crashes.
    - **Text, Master & Font**: UI/i18n/generic/master text localized, Chinese glyph atlas renders cleanly without missing glyphs or stutter.
    - **v3.6.5 Description Order & Spacing**: skill/card descriptions reorder cleanly with clickable references intact; ADV horizontal body/ruby spacing looks balanced.
+   - **v3.6.6 Bubbles, Textures & Data**: bubble glass PNG renders with native blur or semi-transparent fallback; split base/comic texture updates keep comics on base refresh; `pCardTypes.json` stays out of generic translations.
    - **Voice Subtitles & Textures**: home/dearness/costume/schedule/login bubbles appear and suppress cleanly during ADV; custom textures replace without stutter.

@@ -333,8 +333,9 @@ namespace GakumasLocal::Local {
                 std::error_code fileEc;
                 if (!entry.is_regular_file(fileEc) || fileEc) continue;
                 const auto& currFile = entry.path();
-                // Home voice subtitles have their own configuration format and loader.
-                if (currFile.filename() == "home_voice_subtitles.json") continue;
+                // These files have dedicated loaders. Card IDs must never become UI translations.
+                if (currFile.filename() == "home_voice_subtitles.json" ||
+                    currFile.filename() == "pCardTypes.json") continue;
                 if (ToLowerAscii(Misc::ToUTF8(currFile.extension().wstring())) == ".json") {
                     const std::string fileName = Misc::ToUTF8(currFile.filename().wstring());
                     if (fileName.ends_with(".split.json")) {
@@ -389,7 +390,7 @@ namespace GakumasLocal::Local {
             const std::string_view fileName = (slash == std::string::npos)
                 ? std::string_view(rel)
                 : std::string_view(rel).substr(slash + 1);
-            if (fileName == "home_voice_subtitles.json") continue;
+            if (fileName == "home_voice_subtitles.json" || fileName == "pCardTypes.json") continue;
             const std::string lowerName = ToLowerAscii(fileName);
             if (!lowerName.ends_with(".json")) continue;
             if (lowerName.ends_with(".split.json")) {

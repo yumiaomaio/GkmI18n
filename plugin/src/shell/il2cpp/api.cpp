@@ -155,6 +155,7 @@ bool BindFromModule(HMODULE module) {
     ResolveOptionalSymbol(module, "il2cpp_field_get_flags", table.field_get_flags);
     ok &= ResolveSymbol(module, "il2cpp_field_get_offset", table.field_get_offset);
     ResolveOptionalSymbol(module, "il2cpp_field_get_value", table.field_get_value);
+    ResolveOptionalSymbol(module, "il2cpp_field_set_value", table.field_set_value);
     ResolveOptionalSymbol(module, "il2cpp_field_static_get_value", table.field_static_get_value);
     ResolveOptionalSymbol(module, "il2cpp_field_static_set_value", table.field_static_set_value);
 

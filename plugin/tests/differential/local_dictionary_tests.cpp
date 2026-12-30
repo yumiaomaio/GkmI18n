@@ -58,6 +58,9 @@ int main() {
     WriteText(localFiles / "genericTrans" / "lyrics" / "home_voice_subtitles.json", R"({
         "SHOULD_SKIP": "MUST_NOT_APPEAR"
     })");
+    WriteText(localFiles / "genericTrans" / "pCardTypes.json", R"({
+        "i_card-test-1-000": "常"
+    })");
     WriteText(localFiles / "resource" / "adv" / "Scene01.txt", "hello adv");
 
     GakumasLocal::Local::TextDictionary dict;
@@ -71,6 +74,8 @@ int main() {
 
     // home_voice_subtitles.json skipped
     Require(!dict.GetGenericText("SHOULD_SKIP", &out), "home_voice_subtitles.json was not skipped");
+    // pCardTypes.json skipped
+    Require(!dict.GetGenericText("i_card-test-1-000", &out), "pCardTypes.json was not skipped");
 
     // Step 1: exact match
     Require(dict.GetGenericText("アピール", &out) && out == "表现", "exact generic match failed");

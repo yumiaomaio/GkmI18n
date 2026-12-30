@@ -1,4 +1,4 @@
-// Mirror of upstream gkms-localify-dmm v3.6.5 HomeVoiceSubtitle.hpp + VoiceScreens.inl.
+// Mirror of upstream gkms-localify-dmm v3.6.6 HomeVoiceSubtitle.hpp + VoiceScreens.inl.
 // LOCAL PATCH: Uses injectable GkmLocalization::Il2Cpp::GetApi(), HookBridge,
 //              Config lock-free bitmask, EngineLog, clearable metadata cache,
 //              and Shutdown() cleanup without leaking GCHandles.
@@ -6,6 +6,7 @@
 #include "mirror/hooks/voice_subtitle_hooks.hpp"
 
 #include "mirror/engine/engine_log.hpp"
+#include "mirror/engine/home_voice_bubble_png.hpp"
 #include "mirror/engine/voice_bubble_layout.hpp"
 #include "mirror/engine/voice_subtitle.hpp"
 #include "mirror/engine/vfs.hpp"
@@ -522,6 +523,10 @@ Rect DialogueBox(
 }
 
 struct Bubble {
+    GcRef glassImage;
+    GcRef glassBlur;
+    int glassChecks = 0;
+    void CheckGlass();
     float minBubbleWidth = 424.0f;
     float bubbleWidth = 520.0f;
     float currentBubbleWidth = 424.0f;
@@ -559,6 +564,9 @@ struct Bubble {
         label.Set();
         bubble.Set();
         opacity.Set();
+        glassImage.Set();
+        glassBlur.Set();
+        glassChecks = 0;
         lastOpacity = -1.0f;
         hasPosition = false;
         caption.clear();
@@ -848,7 +856,118 @@ void* ChildComponent(void* object, Il2CppClass* klass) {
     );
 }
 
-void RoundedBackground(void* animationTransform) {
+void* MakeBubbleSprite(void* texture, void* original) {
+    struct Bounds { float x, y, width, height; };
+    struct Insets { float left, bottom, right, top; };
+    auto source = Unbox<Bounds>(Call(original, "get_rect"));
+    float w = float(Unbox<int>(Call(texture, "get_width")));
+    float h = float(Unbox<int>(Call(texture, "get_height")));
+    if (w <= 0 || h <= 0 || source.width <= 0 || source.height <= 0) return nullptr;
+    Bounds rect{0, 0, w, h};
+    V2 pivot{0.5f, 0.5f};
+    auto border = Unbox<Insets>(Call(original, "get_border"));
+    float sx = w / source.width, sy = h / source.height;
+    border.left *= sx; border.right *= sx;
+    border.bottom *= sy; border.top *= sy;
+    float ppu = Unbox<float>(Call(original, "get_pixelsPerUnit")) * (std::min)(sx, sy);
+    unsigned extrude = 0;
+    int mesh = 0;
+    static const MethodInfo* create = Overload(Core("Sprite"), "Create", {
+        "UnityEngine.Texture2D", "UnityEngine.Rect", "UnityEngine.Vector2", "System.Single",
+        "System.UInt32", "UnityEngine.SpriteMeshType", "UnityEngine.Vector4"});
+    return Invoke(create, nullptr, {texture, &rect, &pivot, &ppu, &extrude, &mesh, &border});
+}
+
+template <size_t N>
+void LoadBubbleTexture(GcRef& texture, const unsigned char (&png)[N]) {
+    const auto& api = Il2Cpp::GetApi();
+    if (!api.array_new || !api.object_new) {
+        throw std::runtime_error("Bubble PNG allocation failed");
+    }
+    Il2CppArray* bytes = api.array_new(FindClassRequired("mscorlib.dll", "System", "Byte"), uintptr_t(N));
+    if (!bytes) throw std::runtime_error("Bubble PNG allocation failed");
+    GcRef keepBytes;
+    keepBytes.Set(bytes);
+    const auto span = Il2Cpp::GetArraySpan<unsigned char>(bytes);
+    if (span.size() < N) throw std::runtime_error("Bubble PNG allocation failed");
+    std::copy_n(png, N, span.data());
+    Il2CppClass* klass = Core("Texture2D");
+    texture.Set(api.object_new(klass));
+    int width = 2, height = 2;
+    Invoke(FindMethodInHierarchy(klass, ".ctor", 2), texture.Get(), {&width, &height});
+    Il2CppClass* conversion = FindClassRequired("UnityEngine.ImageConversionModule.dll", "UnityEngine", "ImageConversion");
+    const MethodInfo* load = Overload(conversion, "LoadImage", {
+        "UnityEngine.Texture2D", "System.Byte[]", "System.Boolean"});
+    bool markNonReadable = false;
+    if (!Unbox<bool>(Invoke(load, nullptr, {texture.Get(), bytes, &markNonReadable})))
+        throw std::runtime_error("Embedded bubble PNG decode failed");
+}
+
+bool SelectBubbleSprites(void*& background, void*& frame) {
+    try {
+        struct Pair { GcRef bg, edge; };
+        static auto cache = new Pair;
+        if (!Alive(cache->bg.Get()) || !Alive(cache->edge.Get())) {
+            GcRef a, b;
+            LoadBubbleTexture(a, HomeVoiceBubblePng::Background);
+            LoadBubbleTexture(b, HomeVoiceBubblePng::Frame);
+            Pair next;
+            next.bg.Set(MakeBubbleSprite(a.Get(), background));
+            next.edge.Set(MakeBubbleSprite(b.Get(), frame));
+            if (!Alive(next.bg.Get()) || !Alive(next.edge.Get()))
+                throw std::runtime_error("Sprite creation failed");
+            *cache = std::move(next);
+        }
+        background = cache->bg.Get();
+        frame = cache->edge.Get();
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+std::string GlassName(void* object) {
+    if (!Alive(object)) return "<none>";
+    auto* name = reinterpret_cast<Il2CppString*>(Call(object, "get_name"));
+    return name ? Il2Cpp::ManagedStringToUtf8(name) : "<unnamed>";
+}
+
+void GlassFallback(void* image, void* blur) {
+    bool off = false;
+    if (Alive(blur)) Call(blur, "set_enabled", {&off});
+    // The original Image is now only a mask. Hide it without hiding its PNG children.
+    Color clear{1, 1, 1, 0};
+    Call(image, "set_color", {&clear});
+}
+
+void Bubble::CheckGlass() {
+    // The root starts at alpha zero. Wait for visible canvas updates before
+    // checking the native component's registration and rendered material.
+    if (!glassChecks || lastOpacity == 0.0f) return;
+    auto image = glassImage.Get(), blur = glassBlur.Get();
+    try {
+        if (!Alive(image)) { glassChecks = 0; return; }
+        if (!Alive(blur)) { glassChecks = 0; GlassFallback(image, nullptr); return; }
+        if (!Unbox<bool>(Call(image, "get_isActiveAndEnabled"))) return;
+        if (--glassChecks) return;
+        bool enabled = Unbox<bool>(Call(blur, "get_isActiveAndEnabled"));
+        bool registered = true;
+        try { registered = Field<bool>(blur, "_isBlurEnabled"); }
+        catch (const std::exception&) { /* Check the rendered shader below. */ }
+        auto material = Call(image, "get_materialForRendering");
+        auto shader = Alive(material) ? Call(material, "get_shader") : nullptr;
+        auto shaderName = GlassName(shader);
+        if (!enabled || !registered || !Alive(shader) || shaderName == "UI/Default") {
+            GlassFallback(image, blur);
+            return;
+        }
+    } catch (const std::exception&) {
+        glassChecks = 0;
+        try { if (Alive(image)) GlassFallback(image, blur); } catch (...) {}
+    }
+}
+
+void RoundedBackground(Bubble& state, void* animationTransform) {
     Il2CppObject* atlas = Invoke(
         Overload(Core("Resources"), "Load", {"System.String", "System.Type"}),
         nullptr,
@@ -859,13 +978,13 @@ void RoundedBackground(void* animationTransform) {
     }
     GcRef atlasRef;
     atlasRef.Set(atlas);
-    Il2CppObject* background = Call(atlas, "GetSprite", {ManagedText("bg_round_r32_64px")});
+    void* background = Call(atlas, "GetSprite", {ManagedText("bg_round_r32_64px")});
     if (!Alive(background)) {
         throw std::runtime_error("native rounded dialogue background missing");
     }
     GcRef backgroundRef;
     backgroundRef.Set(background);
-    Il2CppObject* frame = Call(atlas, "GetSprite", {ManagedText("frame_round_r32_b4_64px")});
+    void* frame = Call(atlas, "GetSprite", {ManagedText("frame_round_r32_b4_64px")});
     if (!Alive(frame)) {
         throw std::runtime_error("native rounded dialogue frame missing");
     }
@@ -885,7 +1004,7 @@ void RoundedBackground(void* animationTransform) {
         throw std::runtime_error("native dialogue background/frame Image missing");
     }
     bool disabled = false;
-    for (const char* effectName : {"LinearGradientGlass", "LinearGradient", "BackgroundBlur"}) {
+    for (const char* effectName : {"LinearGradientGlass", "LinearGradient"}) {
         void* effect = ChildComponent(
             backgroundObject,
             FindClassRequired("campus-submodule.Runtime.dll", "Campus.Common", effectName)
@@ -899,9 +1018,70 @@ void RoundedBackground(void* animationTransform) {
         throw std::runtime_error("default native UI material missing");
     }
     Color white{1.0f, 1.0f, 1.0f, 1.0f};
-    for (void* image : {backgroundImage, frameImage}) {
-        Call(image, "set_material", {material});
-        Call(image, "set_color", {&white});
+    Call(frameImage, "set_material", {material});
+    Call(frameImage, "set_color", {&white});
+    Call(backgroundImage, "set_color", {&white});
+    bool custom = SelectBubbleSprites(background, frame);
+    void* blur = nullptr;
+    void* overlay = nullptr;
+    try {
+        auto klass = FindClassRequired("campus-submodule.Runtime.dll", "Campus.Common", "BackgroundBlur");
+        blur = Invoke(TypeArgumentMethod(Core("GameObject"), "GetComponent"), backgroundObject, {TypeObject(klass)});
+        if (custom && Alive(blur)) {
+            bool on = true;
+            Call(blur, "set_enabled", {&disabled});
+            // Leave the native rounded mask on the ADV Image. Draw the PNG
+            // in a separate first child, before the existing frame.
+            overlay = NewObject("HomeVoiceGlassPNG", Call(backgroundObject, "get_transform"));
+            Stretch(overlay);
+            Call(Call(overlay, "get_transform"), "SetAsFirstSibling");
+            auto png = Add(overlay, Ui("Image"));
+            Call(png, "set_raycastTarget", {&disabled});
+            Call(png, "set_material", {material});
+            Call(png, "set_color", {&white});
+            Call(png, "set_sprite", {background});
+            int slice = 1, neutral = 0;
+            Call(png, "set_type", {&slice});
+            float zero = 0.0f;
+            Call(blur, "set_Brightness", {&neutral});
+            Call(blur, "set_SourceOpacity", {&zero});
+            Call(blur, "set_MixWhiteAmout", {&zero});
+            // UIBase BACKGROUND_BLUR weights _BlurTex by smoothstep(0, softness, alpha).
+            // Configure only this clone before OnEnable builds its rendering material.
+            const auto& api = Il2Cpp::GetApi();
+            FieldInfo* softnessField = api.class_get_field_from_name
+                ? api.class_get_field_from_name(ObjectClass(blur), "_alphaSoftness") : nullptr;
+            if (!softnessField) throw std::runtime_error("BackgroundBlur softness unavailable");
+            float softness = 1.0f;
+            if (api.field_set_value) {
+                api.field_set_value(static_cast<Il2CppObject*>(blur), softnessField, &softness);
+            } else if (api.field_get_offset) {
+                const size_t offset = api.field_get_offset(softnessField);
+                if (!offset) throw std::runtime_error("BackgroundBlur softness unavailable");
+                std::memcpy(static_cast<uint8_t*>(blur) + offset, &softness, sizeof(softness));
+            } else {
+                throw std::runtime_error("BackgroundBlur softness write unavailable");
+            }
+            if (Field<float>(blur, "_alphaSoftness") != softness)
+                throw std::runtime_error("BackgroundBlur softness write failed");
+            // Inverse smoothstep(0.35) for the opaque center of the rounded mask.
+            Color mask{1.0f, 1.0f, 1.0f, 0.3986103f};
+            Call(backgroundImage, "set_color", {&mask});
+            Call(blur, "set_enabled", {&on});
+            Call(overlay, "SetActive", {&on});
+            state.glassImage.Set(backgroundImage);
+            state.glassBlur.Set(blur);
+            background = backgroundRef.Get();
+            state.glassChecks = 4;
+        } else {
+            if (Alive(blur)) Call(blur, "set_enabled", {&disabled});
+            Call(backgroundImage, "set_material", {material});
+        }
+    } catch (const std::exception&) {
+        if (overlay) Destroy(overlay);
+        if (Alive(blur)) Call(blur, "set_enabled", {&disabled});
+        Call(backgroundImage, "set_color", {&white});
+        Call(backgroundImage, "set_material", {material});
     }
     int sliced = 1; // UnityEngine.UI.Image.Type.Sliced
     Call(backgroundImage, "set_overrideSprite", {nullptr});
@@ -1330,7 +1510,7 @@ void BuildBubble(Bubble& bubbleState, void* parent, Page ownerPage = Page::Home)
         }
         Stretch(child);
     }
-    RoundedBackground(animationTransform);
+    RoundedBackground(bubbleState, animationTransform);
     for (const char* path : {
              "Speaker Image",
              "Name Container",
@@ -2154,6 +2334,8 @@ void Tick() {
         playback.Tick(now, queued || resizing, [](void* player) {
             return !Alive(player) || (isEndOrStop && Unbox<bool>(Invoke(isEndOrStop, player)));
         });
+        if (playback.IsActive(Data())) Data().CheckGlass();
+        else if (playback.IsActive(Extra())) Extra().CheckGlass();
     } catch (const std::exception& error) {
         engine_log::ErrorFmt("[VoiceSubtitle] UI error: {}", error.what());
         playback.Fail();

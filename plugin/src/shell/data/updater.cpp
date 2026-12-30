@@ -45,8 +45,11 @@ constexpr const char* kUpstreamMirrorApiUrl =
     "https://uma.chinosk6.cn/api/gkms_trans_data";
 constexpr const char* kPreferredDataZipName = "GakumasTranslationData.zip";
 constexpr const char* kPreferredTextureZipName = "texture2d.zip";
+constexpr const char* kPreferredComicZipName = "texture2d-comic.zip";
 constexpr const char* kDefaultTextureApiUrl =
-    "https://texture.gakumas.cn/api/gkms_texture_data";
+    "https://texture.gakumas.cn/api/gkms_texture_base";
+constexpr const char* kDefaultComicApiUrl =
+    "https://texture.gakumas.cn/api/gkms_comic_data";
 
 constexpr int kMoveRetryCount = 5;
 constexpr DWORD kMoveRetryDelayMs = 150;
@@ -70,11 +73,14 @@ std::string cachedDataVersion;
 std::string cachedStagedVersion;
 std::string cachedTextureVersion;
 std::string cachedStagedTextureVersion;
+std::string cachedComicVersion;
+std::string cachedStagedComicVersion;
 
 std::atomic<bool> isChecking{false};
 std::atomic<bool> isDownloading{false};
 std::atomic<bool> isUpdatePending{false};
 std::atomic<bool> isTextureUpdatePending{false};
+std::atomic<bool> isComicUpdatePending{false};
 std::atomic<int32_t> activeKind{static_cast<int32_t>(DownloadKind::None)};
 std::atomic<int32_t> activePhase{static_cast<int32_t>(DownloadPhase::Idle)};
 std::atomic<float> currentProgress{-1.0f};
@@ -432,28 +438,35 @@ void PostConfirmDialog(
     );
 }
 
-void RunTextureUpdateCheck(bool manual, std::stop_token stopToken) {
-    SetProgressState(DownloadKind::Texture, DownloadPhase::Checking, -1.0f);
+void RunPackUpdateCheck(bool manual, bool comic, std::stop_token stopToken) {
+    const DownloadKind kind = comic ? DownloadKind::Comic : DownloadKind::Texture;
+    const char* tag = comic ? "loc-comic-update" : "loc-texture-update";
+    SetProgressState(kind, DownloadPhase::Checking, -1.0f);
 
     std::string apiUrl;
     std::string localVersion;
     {
         std::scoped_lock lock(stateMutex);
-        apiUrl = textureApiUrlStr;
-        localVersion = cachedTextureVersion;
+        apiUrl = comic ? std::string{kDefaultComicApiUrl} : textureApiUrlStr;
+        localVersion = comic ? cachedComicVersion : cachedTextureVersion;
     }
 
     if (apiUrl.empty()) {
-        apiUrl = kDefaultTextureApiUrl;
+        apiUrl = comic ? kDefaultComicApiUrl : kDefaultTextureApiUrl;
     }
 
     const Http::HttpTextResult response = Http::FetchText(apiUrl, {}, stopToken);
     if (!response.ok) {
-        Runtime::Log(GKM_PLUGIN_LOG_WARN, "Texture update check failed: {}", response.error);
+        Runtime::Log(
+            GKM_PLUGIN_LOG_WARN,
+            "{} update check failed: {}",
+            comic ? "Comic" : "Texture",
+            response.error
+        );
         if (manual && !stopToken.stop_requested()) {
             Runtime::Toast(
-                "loc-texture-update",
-                std::format("检查贴图包更新失败：{}", response.error),
+                tag,
+                std::format("检查{}更新失败：{}", comic ? "漫画包" : "贴图包", response.error),
                 GKM_PLUGIN_TONE_WARNING,
                 4000
             );
@@ -465,13 +478,20 @@ void RunTextureUpdateCheck(bool manual, std::stop_token stopToken) {
         return;
     }
 
-    const TextureReleaseInfo release = ParseTextureReleaseJson(response.body);
+    const TextureReleaseInfo release = comic
+        ? ParseComicReleaseJson(response.body)
+        : ParseTextureReleaseJson(response.body);
     if (!release.valid) {
-        Runtime::Log(GKM_PLUGIN_LOG_WARN, "Invalid texture API response: {}", release.error);
+        Runtime::Log(
+            GKM_PLUGIN_LOG_WARN,
+            "Invalid {} API response: {}",
+            comic ? "comic" : "texture",
+            release.error
+        );
         if (manual && !stopToken.stop_requested()) {
             Runtime::Toast(
-                "loc-texture-update",
-                std::format("解析贴图包信息失败：{}", release.error),
+                tag,
+                std::format("解析{}信息失败：{}", comic ? "漫画包" : "贴图包", release.error),
                 GKM_PLUGIN_TONE_WARNING,
                 4000
             );
@@ -482,13 +502,14 @@ void RunTextureUpdateCheck(bool manual, std::stop_token stopToken) {
     if (!localVersion.empty() && localVersion == release.tagName) {
         Runtime::Log(
             GKM_PLUGIN_LOG_INFO,
-            "Texture pack is up to date (version={}).",
+            "{} pack is up to date (version={}).",
+            comic ? "Comic" : "Texture",
             localVersion
         );
         if (manual) {
             Runtime::Toast(
-                "loc-texture-update",
-                std::format("贴图包已是最新版本 ({})。", localVersion),
+                tag,
+                std::format("{}已是最新版本 ({})。", comic ? "漫画包" : "贴图包", localVersion),
                 GKM_PLUGIN_TONE_SUCCESS,
                 3000
             );
@@ -497,12 +518,12 @@ void RunTextureUpdateCheck(bool manual, std::stop_token stopToken) {
     }
 
     auto req = std::make_shared<PendingConfirmRequest>();
-    req->kind = DownloadKind::Texture;
+    req->kind = kind;
     req->version = release.tagName;
     AddUniqueUrl(req->candidateZipUrls, release.downloadUrl);
 
     std::string message = localVersion.empty()
-        ? std::format("检测到贴图包 {}，是否立即下载安装？", release.tagName)
+        ? std::format("检测到{} {}，是否立即下载安装？", comic ? "漫画包" : "贴图包", release.tagName)
         : std::format("{} -> {}", localVersion, release.tagName);
     if (!release.body.empty()) {
         message.append("\n\n");
@@ -511,12 +532,18 @@ void RunTextureUpdateCheck(bool manual, std::stop_token stopToken) {
 
     PostConfirmDialog(
         req,
-        "发现贴图包更新",
+        comic ? "发现漫画包更新" : "发现贴图包更新",
         message,
-        "下载并校验完成后将自动替换贴图并刷新缓存，无需重启游戏。",
+        comic
+            ? "下载并校验完成后将只替换漫画目录并刷新缓存，无需重启游戏。"
+            : "下载并校验完成后将自动替换贴图并刷新缓存，无需重启游戏。",
         "立即更新",
         "暂不更新"
     );
+}
+
+void RunTextureUpdateCheck(bool manual, std::stop_token stopToken) {
+    RunPackUpdateCheck(manual, false, stopToken);
 }
 
 void RunDataUpdateCheck(bool manual, bool chainTextureCheck, std::stop_token stopToken) {
@@ -712,6 +739,36 @@ TextureInstallResult InstallTextureArchiveInternal(
             result.error = std::format("Failed to back up existing texture2d/: {}", moveError);
             return result;
         }
+        // A base pack never owns image/comic; keep existing comics on the same volume.
+        const std::filesystem::path liveComic = previousTextureRoot / L"image" / L"comic";
+        const std::filesystem::path targetComic = installDir / L"image" / L"comic";
+        std::error_code comicEc;
+        const bool hasLiveComic = std::filesystem::is_directory(liveComic, comicEc) && !comicEc;
+        comicEc.clear();
+        const bool hasTargetComic = std::filesystem::is_directory(targetComic, comicEc) && !comicEc;
+        if (hasLiveComic && !hasTargetComic) {
+            comicEc.clear();
+            std::filesystem::create_directories(installDir / L"image", comicEc);
+            std::string comicMoveError;
+            if (comicEc || !MoveDirectoryWithRetry(liveComic, targetComic, comicMoveError)) {
+                if (comicEc) {
+                    comicMoveError = comicEc.message();
+                }
+                std::string rollbackError;
+                if (!MoveDirectoryWithRetry(previousTextureRoot, textureRoot, rollbackError)) {
+                    result.error = std::format(
+                        "Failed to preserve image/comic ({}); AND rollback failed ({})",
+                        comicMoveError,
+                        rollbackError
+                    );
+                } else {
+                    result.error = std::format("Failed to preserve image/comic: {}", comicMoveError);
+                }
+                RemoveDirectoryQuietly(installDir);
+                RemoveDirectoryQuietly(stagingDir);
+                return result;
+            }
+        }
     }
 
     if (!MoveDirectoryWithRetry(installDir, textureRoot, moveError)) {
@@ -751,6 +808,256 @@ TextureInstallResult InstallTextureArchiveInternal(
     }
     if (matchesConfiguredRoot) {
         isTextureUpdatePending.store(false, std::memory_order_release);
+    }
+
+    NotifyTextureUpdated();
+
+    result.installed = true;
+    result.version = packageVersion;
+    return result;
+}
+
+std::filesystem::path FindComicPayload(
+    const std::filesystem::path& extractedDir,
+    std::string& version,
+    std::string& error
+) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(extractedDir, ec)) {
+        error = "Comic archive extraction directory missing";
+        return {};
+    }
+    for (std::filesystem::recursive_directory_iterator it(
+             extractedDir,
+             std::filesystem::directory_options::skip_permission_denied,
+             ec
+         );
+         !ec && it != std::filesystem::recursive_directory_iterator();
+         it.increment(ec)) {
+        std::error_code fileEc;
+        if (!it->is_regular_file(fileEc) || fileEc) {
+            continue;
+        }
+        const std::string filename = TextUtil::WideToUtf8(it->path().filename().wstring());
+        if (!TextUtil::EqualsIgnoreCaseAscii(filename, "comic_version.txt")) {
+            continue;
+        }
+        const std::filesystem::path parent = it->path().parent_path();
+        const std::string parentName = TextUtil::WideToUtf8(parent.filename().wstring());
+        const std::string grandParentName = TextUtil::WideToUtf8(parent.parent_path().filename().wstring());
+        std::filesystem::path payload;
+        std::error_code dirEc;
+        if (parentName == "comic" && grandParentName == "image") {
+            payload = parent;
+        } else if (std::filesystem::is_directory(parent / L"image" / L"comic", dirEc) && !dirEc) {
+            payload = parent / L"image" / L"comic";
+        } else {
+            payload = parent;
+        }
+        version = ReadSmallTextFile(it->path());
+        if (version.empty()) {
+            error = "comic_version.txt is empty";
+            return {};
+        }
+        return payload;
+    }
+    error = "comic_version.txt not found";
+    return {};
+}
+
+TextureInstallResult InstallComicArchiveInternal(
+    const std::filesystem::path& zipPath,
+    const std::filesystem::path& rootDir,
+    std::string_view expectedVersion,
+    bool updateLiveStatus,
+    std::stop_token stopToken
+) {
+    TextureInstallResult result;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(zipPath, ec)) {
+        result.error = "Comic ZIP archive does not exist";
+        return result;
+    }
+
+    const auto stagingDir = rootDir / L"update-staging-comic";
+    const auto extractedDir = stagingDir / L"extracted";
+    const auto installDir = rootDir / L"texture2d-comic.tmp";
+    const auto comicRoot = rootDir / L"texture2d" / L"image" / L"comic";
+    const auto previousComicRoot = rootDir / L"previous-texture2d-comic";
+
+    RemoveDirectoryQuietly(extractedDir);
+    RemoveDirectoryQuietly(installDir);
+    std::filesystem::create_directories(extractedDir, ec);
+    if (ec) {
+        result.error = std::format("Failed to create comic extract directory: {}", ec.message());
+        return result;
+    }
+
+    if (updateLiveStatus) {
+        SetProgressState(DownloadKind::Comic, DownloadPhase::Extracting, -1.0f);
+    }
+    const ZipArchive::ExtractResult extracted = ZipArchive::ExtractToDirectory(
+        zipPath,
+        extractedDir,
+        {},
+        stopToken
+    );
+    if (!extracted.ok) {
+        RemoveDirectoryQuietly(stagingDir);
+        result.error = extracted.error;
+        return result;
+    }
+
+    if (updateLiveStatus) {
+        SetProgressState(DownloadKind::Comic, DownloadPhase::Verifying, -1.0f);
+    }
+    std::string packageVersion;
+    std::string findError;
+    const std::filesystem::path payload = FindComicPayload(extractedDir, packageVersion, findError);
+    if (payload.empty()) {
+        RemoveDirectoryQuietly(stagingDir);
+        result.error = std::format("Comic archive validation failed: {}", findError);
+        return result;
+    }
+    const auto stripV = [](std::string value) {
+        if (value.starts_with('v') || value.starts_with('V')) {
+            value.erase(0, 1);
+        }
+        return value;
+    };
+    const std::string_view expectedTrimmed = TextUtil::TrimAscii(expectedVersion);
+    if (packageVersion.empty() || TextUtil::EqualsIgnoreCaseAscii(packageVersion, "Unknown")) {
+        RemoveDirectoryQuietly(stagingDir);
+        result.error = "Comic archive validation failed: comic_version.txt is empty or invalid";
+        return result;
+    }
+    if (!expectedTrimmed.empty() && stripV(packageVersion) != stripV(std::string(expectedTrimmed))) {
+        RemoveDirectoryQuietly(stagingDir);
+        result.error = std::format(
+            "Comic archive validation failed: comic_version.txt ({}) differs from release tag ({})",
+            packageVersion,
+            expectedTrimmed
+        );
+        return result;
+    }
+
+    std::error_code treeEc;
+    const bool hasOne = std::filesystem::is_directory(payload / L"1ko", treeEc) && !treeEc;
+    treeEc.clear();
+    const bool hasFour = std::filesystem::is_directory(payload / L"4ko", treeEc) && !treeEc;
+    if (!hasOne && !hasFour) {
+        RemoveDirectoryQuietly(stagingDir);
+        result.error = "Comic archive validation failed: missing 1ko/ and 4ko/ directories";
+        return result;
+    }
+    treeEc.clear();
+    bool hasPng = false;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(
+             payload,
+             std::filesystem::directory_options::skip_permission_denied,
+             treeEc
+         )) {
+        if (treeEc) {
+            break;
+        }
+        std::error_code fileEc;
+        if (!entry.is_regular_file(fileEc) || fileEc) {
+            continue;
+        }
+        if (TextUtil::EqualsIgnoreCaseAscii(
+                TextUtil::WideToUtf8(entry.path().extension().wstring()),
+                ".png"
+            )) {
+            hasPng = true;
+            break;
+        }
+    }
+    if (!hasPng) {
+        RemoveDirectoryQuietly(stagingDir);
+        result.error = "Comic archive validation failed: no PNG files found";
+        return result;
+    }
+
+    std::string moveError;
+    if (!MoveDirectoryWithRetry(payload, installDir, moveError)) {
+        std::error_code copyEc;
+        std::filesystem::copy(
+            payload,
+            installDir,
+            std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
+            copyEc
+        );
+        if (copyEc) {
+            RemoveDirectoryQuietly(installDir);
+            RemoveDirectoryQuietly(stagingDir);
+            result.error = std::format("Failed to stage comic directory: {}", copyEc.message());
+            return result;
+        }
+    }
+    if (!WriteTextFile(installDir / L"comic_version.txt", packageVersion)) {
+        RemoveDirectoryQuietly(installDir);
+        RemoveDirectoryQuietly(stagingDir);
+        result.error = "Failed to write comic_version.txt";
+        return result;
+    }
+
+    const bool localExists = std::filesystem::is_directory(comicRoot, treeEc);
+    if (localExists) {
+        RemoveDirectoryQuietly(previousComicRoot);
+        if (!MoveDirectoryWithRetry(comicRoot, previousComicRoot, moveError)) {
+            RemoveDirectoryQuietly(installDir);
+            RemoveDirectoryQuietly(stagingDir);
+            result.error = std::format("Failed to back up existing image/comic/: {}", moveError);
+            return result;
+        }
+    } else {
+        treeEc.clear();
+        std::filesystem::create_directories(comicRoot.parent_path(), treeEc);
+        if (treeEc) {
+            RemoveDirectoryQuietly(installDir);
+            RemoveDirectoryQuietly(stagingDir);
+            result.error = std::format("Failed to create image/ directory: {}", treeEc.message());
+            return result;
+        }
+    }
+
+    if (!MoveDirectoryWithRetry(installDir, comicRoot, moveError)) {
+        if (localExists) {
+            std::string rollbackError;
+            if (!MoveDirectoryWithRetry(previousComicRoot, comicRoot, rollbackError)) {
+                result.error = std::format(
+                    "Comic commit failed ({}) AND rollback failed ({})",
+                    moveError,
+                    rollbackError
+                );
+            } else {
+                result.error = std::format(
+                    "Comic commit failed ({}); rolled back previous image/comic/.",
+                    moveError
+                );
+            }
+        } else {
+            result.error = std::format("Comic commit failed: {}", moveError);
+        }
+        RemoveDirectoryQuietly(installDir);
+        RemoveDirectoryQuietly(stagingDir);
+        return result;
+    }
+
+    RemoveDirectoryQuietly(stagingDir);
+    RemoveDirectoryQuietly(previousComicRoot);
+
+    bool matchesConfiguredRoot = false;
+    {
+        std::scoped_lock lock(stateMutex);
+        if (updaterRootDir.empty() || rootDir == updaterRootDir) {
+            cachedComicVersion = packageVersion;
+            cachedStagedComicVersion.clear();
+            matchesConfiguredRoot = true;
+        }
+    }
+    if (matchesConfiguredRoot) {
+        isComicUpdatePending.store(false, std::memory_order_release);
     }
 
     NotifyTextureUpdated();
@@ -1044,6 +1351,113 @@ void StartTextureDownloadAndInstall(const std::shared_ptr<PendingConfirmRequest>
     }
 }
 
+void StartComicDownloadAndInstall(const std::shared_ptr<PendingConfirmRequest>& req) {
+    bool expected = false;
+    if (!isDownloading.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        Runtime::Toast("loc-comic-update", "另一个更新任务正在进行中，请稍候。", GKM_PLUGIN_TONE_NEUTRAL, 3000);
+        return;
+    }
+
+    SetProgressState(DownloadKind::Comic, DownloadPhase::Downloading, 0.0f);
+
+    const bool spawned = Runtime::SpawnWorker([req](std::stop_token stopToken) {
+        struct DownloadGuard {
+            ~DownloadGuard() {
+                {
+                    std::scoped_lock lock(stateMutex);
+                    cachedStagedComicVersion.clear();
+                }
+                isComicUpdatePending.store(false, std::memory_order_release);
+                isDownloading.store(false, std::memory_order_release);
+                ClearProgressState();
+            }
+        } guard;
+
+        std::filesystem::path rootDir;
+        {
+            std::scoped_lock lock(stateMutex);
+            rootDir = updaterRootDir;
+        }
+        if (rootDir.empty()) {
+            return;
+        }
+
+        const auto stagingDir = rootDir / L"update-staging-comic";
+        const auto zipPath = stagingDir / L"texture2d-comic.zip";
+
+        RemoveDirectoryQuietly(stagingDir);
+        std::error_code ec;
+        std::filesystem::create_directories(stagingDir, ec);
+        if (ec) {
+            Runtime::Log(GKM_PLUGIN_LOG_ERROR, "Failed to create comic staging directory: {}", ec.message());
+            Runtime::Toast("loc-comic-update", "创建漫画包临时目录失败。", GKM_PLUGIN_TONE_WARNING, 4000);
+            return;
+        }
+
+        Runtime::Toast(
+            "loc-comic-update",
+            std::format("开始下载漫画包 {}...", req->version),
+            GKM_PLUGIN_TONE_NEUTRAL,
+            3000
+        );
+
+        const auto onProgress = MakeDownloadProgressCallback(DownloadKind::Comic);
+        const std::string comicZipUrl = req->candidateZipUrls.empty() ? std::string{} : req->candidateZipUrls.front();
+        const Http::HttpFileResult dl = Http::DownloadFile(comicZipUrl, zipPath, {}, stopToken, onProgress);
+        if (!dl.ok) {
+            Runtime::Log(GKM_PLUGIN_LOG_ERROR, "Comic ZIP download failed: {}", dl.error);
+            RemoveDirectoryQuietly(stagingDir);
+            if (!stopToken.stop_requested()) {
+                Runtime::Notify("漫画包更新失败", std::format("下载失败：{}", dl.error));
+            }
+            return;
+        }
+
+        {
+            std::scoped_lock lock(stateMutex);
+            cachedStagedComicVersion = req->version;
+        }
+        isComicUpdatePending.store(true, std::memory_order_release);
+
+        const TextureInstallResult installed = InstallComicArchiveInternal(
+            zipPath,
+            rootDir,
+            req->version,
+            true,
+            stopToken
+        );
+        std::filesystem::remove(zipPath, ec);
+        if (!installed.installed) {
+            Runtime::Log(GKM_PLUGIN_LOG_ERROR, "Comic installation failed: {}", installed.error);
+            if (!stopToken.stop_requested()) {
+                Runtime::Notify("漫画包更新失败", std::format("安装失败：{}", installed.error));
+            }
+            return;
+        }
+
+        Runtime::Log(
+            GKM_PLUGIN_LOG_INFO,
+            "Comic pack {} installed and cache cleared.",
+            installed.version
+        );
+        Runtime::Toast(
+            "loc-comic-update",
+            std::format("漫画包 {} 已更新并刷新缓存。", installed.version),
+            GKM_PLUGIN_TONE_SUCCESS,
+            4000
+        );
+        Runtime::Notify(
+            "漫画包更新完成",
+            std::format("漫画包 {} 已安装并刷新缓存，新加载的漫画将立即生效。", installed.version)
+        );
+    });
+
+    if (!spawned) {
+        isDownloading.store(false, std::memory_order_release);
+        ClearProgressState();
+    }
+}
+
 void HandleConfirmCallback(void* userData) {
     auto* rawPtr = static_cast<std::shared_ptr<PendingConfirmRequest>*>(userData);
     if (!rawPtr) {
@@ -1070,6 +1484,8 @@ void HandleConfirmCallback(void* userData) {
     }
     if (req->kind == DownloadKind::Texture) {
         StartTextureDownloadAndInstall(req);
+    } else if (req->kind == DownloadKind::Comic) {
+        StartComicDownloadAndInstall(req);
     } else if (req->kind == DownloadKind::Data) {
         StartDataDownloadAndStage(req);
     }
@@ -1146,6 +1562,22 @@ std::string ReadLocalTextureVersion(const std::filesystem::path& rootDir) {
     std::string version = ReadSmallTextFile(rootDir / L"texture2d" / L"texture_version.txt");
     if (TextUtil::EqualsIgnoreCaseAscii(version, "Unknown")) {
         return {};
+    }
+    return version;
+}
+
+std::string ReadLocalComicVersion(const std::filesystem::path& rootDir) {
+    const auto comicRoot = rootDir / L"texture2d" / L"image" / L"comic";
+    std::string version = ReadSmallTextFile(comicRoot / L"comic_version.txt");
+    if (TextUtil::EqualsIgnoreCaseAscii(version, "Unknown")) {
+        version.clear();
+    }
+    if (version.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(comicRoot / L"1ko", ec) ||
+            std::filesystem::is_directory(comicRoot / L"4ko", ec)) {
+            return "legacy";
+        }
     }
     return version;
 }
@@ -1235,6 +1667,10 @@ ReleaseInfo ParseReleaseJson(std::string_view jsonText, std::string_view preferr
 
 TextureReleaseInfo ParseTextureReleaseJson(std::string_view jsonText) {
     return ParseReleaseJson(jsonText, kPreferredTextureZipName);
+}
+
+TextureReleaseInfo ParseComicReleaseJson(std::string_view jsonText) {
+    return ParseReleaseJson(jsonText, kPreferredComicZipName);
 }
 
 std::filesystem::path FindTextureSourceDir(const std::filesystem::path& extractedDir) {
@@ -1485,6 +1921,15 @@ TextureInstallResult InstallTextureArchiveFromFile(
     return InstallTextureArchiveInternal(zipPath, rootDir, expectedVersion, false, stopToken);
 }
 
+TextureInstallResult InstallComicArchiveFromFile(
+    const std::filesystem::path& zipPath,
+    const std::filesystem::path& rootDir,
+    std::string_view expectedVersion,
+    std::stop_token stopToken
+) {
+    return InstallComicArchiveInternal(zipPath, rootDir, expectedVersion, false, stopToken);
+}
+
 void Initialize(
     const std::filesystem::path& rootDir,
     std::string_view fallbackBaseUrl,
@@ -1499,10 +1944,13 @@ void Initialize(
         cachedDataVersion = ReadLocalVersion(rootDir);
         cachedStagedVersion = ReadStagedVersion(rootDir);
         cachedTextureVersion = ReadLocalTextureVersion(rootDir);
+        cachedComicVersion = ReadLocalComicVersion(rootDir);
         cachedStagedTextureVersion.clear();
+        cachedStagedComicVersion.clear();
     }
     isUpdatePending.store(!cachedStagedVersion.empty(), std::memory_order_release);
     isTextureUpdatePending.store(false, std::memory_order_release);
+    isComicUpdatePending.store(false, std::memory_order_release);
     ClearProgressState();
 }
 
@@ -1531,10 +1979,12 @@ void Shutdown() {
         std::scoped_lock lock(stateMutex);
         textureUpdatedCallback = nullptr;
         cachedStagedTextureVersion.clear();
+        cachedStagedComicVersion.clear();
     }
     isChecking.store(false, std::memory_order_release);
     isDownloading.store(false, std::memory_order_release);
     isTextureUpdatePending.store(false, std::memory_order_release);
+    isComicUpdatePending.store(false, std::memory_order_release);
     ClearProgressState();
 }
 
@@ -1626,6 +2076,50 @@ bool CheckForTextureUpdateAsync(bool manual) {
     return true;
 }
 
+bool CheckForComicUpdateAsync(bool manual) {
+    if (isDownloading.load(std::memory_order_acquire)) {
+        if (manual) {
+            Runtime::Toast("loc-comic-update", "更新任务正在进行中，请稍候。", GKM_PLUGIN_TONE_NEUTRAL, 3000);
+        }
+        return false;
+    }
+    if (HasActiveConfirmDialog()) {
+        if (manual) {
+            Runtime::Toast("loc-comic-update", "请先处理当前的更新确认窗口。", GKM_PLUGIN_TONE_NEUTRAL, 3000);
+        }
+        return false;
+    }
+
+    bool expected = false;
+    if (!isChecking.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        if (manual) {
+            Runtime::Toast("loc-comic-update", "正在检查更新，请稍候...", GKM_PLUGIN_TONE_NEUTRAL, 2500);
+        }
+        return false;
+    }
+
+    SetProgressState(DownloadKind::Comic, DownloadPhase::Checking, -1.0f);
+    const bool spawned = Runtime::SpawnWorker([manual](std::stop_token stopToken) {
+        struct CheckGuard {
+            ~CheckGuard() {
+                if (!isDownloading.load(std::memory_order_acquire)) {
+                    ClearProgressState();
+                }
+                isChecking.store(false, std::memory_order_release);
+            }
+        } guard;
+
+        RunPackUpdateCheck(manual, true, stopToken);
+    });
+
+    if (!spawned) {
+        ClearProgressState();
+        isChecking.store(false, std::memory_order_release);
+        return false;
+    }
+    return true;
+}
+
 void CheckForUpdatesOnStartupAsync() {
     if (isDownloading.load(std::memory_order_acquire) || HasActiveConfirmDialog()) {
         return;
@@ -1664,6 +2158,7 @@ void RefreshVersions() {
     cachedDataVersion = ReadLocalVersion(updaterRootDir);
     cachedStagedVersion = ReadStagedVersion(updaterRootDir);
     cachedTextureVersion = ReadLocalTextureVersion(updaterRootDir);
+    cachedComicVersion = ReadLocalComicVersion(updaterRootDir);
     isUpdatePending.store(!cachedStagedVersion.empty(), std::memory_order_release);
 }
 
@@ -1674,8 +2169,11 @@ UpdateStatusSnapshot GetStatusSnapshot() {
         .stagedVersion = cachedStagedVersion,
         .textureVersion = cachedTextureVersion,
         .stagedTextureVersion = cachedStagedTextureVersion,
+        .comicVersion = cachedComicVersion,
+        .stagedComicVersion = cachedStagedComicVersion,
         .updatePending = isUpdatePending.load(std::memory_order_acquire),
         .textureUpdatePending = isTextureUpdatePending.load(std::memory_order_acquire),
+        .comicUpdatePending = isComicUpdatePending.load(std::memory_order_acquire),
         .updateDownloading = isDownloading.load(std::memory_order_acquire),
         .activeDownloadKind = static_cast<DownloadKind>(activeKind.load(std::memory_order_acquire)),
         .activeDownloadPhase = static_cast<DownloadPhase>(activePhase.load(std::memory_order_acquire)),

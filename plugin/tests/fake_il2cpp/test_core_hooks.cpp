@@ -1336,6 +1336,47 @@ void TestTextureHooks() {
     setTexDetour(nullptr, probeTex, nullptr);
     CHECK(TexTestEnv::lastSetTexture != nullptr && TexTestEnv::lastSetTexture != probeTex);
     CHECK(TexTestEnv::loadImageCalls == 5);
+
+    // RequestRefresh defers cache retirement to the next game-thread lookup.
+    auto* lateTex = makeTex("img_late_added");
+    setTexDetour(nullptr, lateTex, nullptr);
+    CHECK(TexTestEnv::lastSetTexture == lateTex);
+    fx.WriteLocalFile("texture2d/image/img_late_added.png", "png");
+    setTexDetour(nullptr, lateTex, nullptr);
+    CHECK(TexTestEnv::lastSetTexture == lateTex); // Still cached miss.
+    Texture::RequestRefresh();
+    setTexDetour(nullptr, lateTex, nullptr);
+    CHECK(TexTestEnv::lastSetTexture != nullptr && TexTestEnv::lastSetTexture != lateTex);
+
+    // Comic textures stay native while disabled and route to image/comic/{1ko,4ko}.
+    fx.WriteLocalFile("texture2d/image/comic/1ko/img_general_comic_0001.png", "png");
+    fx.WriteLocalFile("texture2d/image/comic/4ko/img_general_comic4_0001.png", "png");
+    Texture::RequestRefresh();
+    auto* comic1 = makeTex("img_general_comic_0001");
+    setTexDetour(nullptr, comic1, nullptr);
+    CHECK(TexTestEnv::lastSetTexture == comic1);
+    GkmPluginValue comicOn{
+        .type = GKM_PLUGIN_SETTING_BOOLEAN,
+        .boolValue = 1,
+        .intValue = 0,
+        .floatValue = 0.0f,
+    };
+    CHECK(Config::SetSettingValue("enable_comic_textures", &comicOn) == GKM_PLUGIN_OK);
+    setTexDetour(nullptr, comic1, nullptr);
+    CHECK(TexTestEnv::lastSetTexture != nullptr && TexTestEnv::lastSetTexture != comic1);
+    auto* comic4 = makeTex("img_general_comic4_0001");
+    setTexDetour(nullptr, comic4, nullptr);
+    CHECK(TexTestEnv::lastSetTexture != nullptr && TexTestEnv::lastSetTexture != comic4);
+    GkmPluginValue comicOff{
+        .type = GKM_PLUGIN_SETTING_BOOLEAN,
+        .boolValue = 0,
+        .intValue = 0,
+        .floatValue = 0.0f,
+    };
+    CHECK(Config::SetSettingValue("enable_comic_textures", &comicOff) == GKM_PLUGIN_OK);
+    setTexDetour(nullptr, comic1, nullptr);
+    CHECK(TexTestEnv::lastSetTexture == comic1);
+
     Texture::Reset();
     activeRt = nullptr;
     std::cout << "[PASS] TestTextureHooks\n";

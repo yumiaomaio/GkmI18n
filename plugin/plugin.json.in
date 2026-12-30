@@ -9,7 +9,7 @@
   "description": "由 GkmSuite 维护的 gkms-localify-dmm 兼容适配版，仅保留汉化功能，翻译数据沿用上游同地址并同步适配。",
   "descriptionEn": "GkmSuite-maintained localization adaptation of gkms-localify-dmm, using upstream translation data.",
   "license": "GPL-3.0",
-  "upstream": "chinosk / chihya72 (3.6.5)",
+  "upstream": "chinosk / chihya72 (3.6.6)",
   "dataSource": "GakumasTranslationData",
   "homepage": "@GKM_LOCALIZATION_HOMEPAGE@"
 }

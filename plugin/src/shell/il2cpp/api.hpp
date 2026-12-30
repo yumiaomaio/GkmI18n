@@ -46,6 +46,7 @@ struct Il2CppApi {
     int (*field_get_flags)(FieldInfo* field) = nullptr;
     size_t (*field_get_offset)(FieldInfo* field) = nullptr;
     void (*field_get_value)(Il2CppObject* obj, FieldInfo* field, void* value) = nullptr;
+    void (*field_set_value)(Il2CppObject* obj, FieldInfo* field, void* value) = nullptr;
     void (*field_static_get_value)(FieldInfo* field, void* value) = nullptr;
     void (*field_static_set_value)(FieldInfo* field, void* value) = nullptr;
 

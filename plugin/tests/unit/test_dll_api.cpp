@@ -142,7 +142,7 @@ int main() {
     CHECK((tab.flags & GKM_PLUGIN_TAB_FLAG_SHOW_HOST_UPDATE) != 0u);
 
     const uint32_t settingCount = api->getSettingCount();
-    CHECK(settingCount == 16);
+    CHECK(settingCount == 17);
 
     GkmPluginSettingDef def{};
     def.structSize = sizeof(def);
@@ -169,7 +169,7 @@ int main() {
     CHECK(std::string(urlBuf) == "https://mirror.example.com/");
 
     // Declarative status rows on tab 1
-    CHECK(api->getStatusRowCount() == 2u);
+    CHECK(api->getStatusRowCount() == 3u);
     GkmPluginStatusRow row0{};
     row0.structSize = sizeof(row0);
     CHECK(api->getStatusRow(0, &row0) == GKM_PLUGIN_OK);
@@ -183,7 +183,12 @@ int main() {
     CHECK(api->getStatusRow(1, &row1) == GKM_PLUGIN_OK);
     CHECK(row1.tabIndex == 1u);
     CHECK(std::string(row1.id) == "texture_pack");
-    CHECK(api->getStatusRow(2, &row1) == GKM_PLUGIN_NOT_FOUND);
+    GkmPluginStatusRow row2{};
+    row2.structSize = sizeof(row2);
+    CHECK(api->getStatusRow(2, &row2) == GKM_PLUGIN_OK);
+    CHECK(row2.tabIndex == 1u);
+    CHECK(std::string(row2.id) == "comic_pack");
+    CHECK(api->getStatusRow(3, &row2) == GKM_PLUGIN_NOT_FOUND);
     CHECK(api->invokeAction("unknown_action") == GKM_PLUGIN_NOT_FOUND);
 
     CHECK(api->reload() == GKM_PLUGIN_OK);

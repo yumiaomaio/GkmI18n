@@ -15,6 +15,7 @@ enum class DownloadKind : int32_t {
     None = 0,
     Data = 1,
     Texture = 2,
+    Comic = 3,
 };
 
 enum class DownloadPhase : int32_t {
@@ -33,7 +34,7 @@ struct UpdaterConfig {
     std::string fallbackBaseUrl;
     std::string upstreamMirrorApiUrl =
         "https://uma.chinosk6.cn/api/gkms_trans_data";
-    std::string textureApiUrl = "https://texture.gakumas.cn/api/gkms_texture_data";
+    std::string textureApiUrl = "https://texture.gakumas.cn/api/gkms_texture_base";
 };
 
 struct ApplyResult {
@@ -72,8 +73,11 @@ struct UpdateStatusSnapshot {
     std::string stagedVersion;
     std::string textureVersion;
     std::string stagedTextureVersion;
+    std::string comicVersion;
+    std::string stagedComicVersion;
     bool updatePending = false;
     bool textureUpdatePending = false;
+    bool comicUpdatePending = false;
     bool updateDownloading = false;
     DownloadKind activeDownloadKind = DownloadKind::None;
     DownloadPhase activeDownloadPhase = DownloadPhase::Idle;
@@ -89,6 +93,9 @@ struct UpdateStatusSnapshot {
 // Reads local texture version from rootDir/texture2d/texture_version.txt.
 [[nodiscard]] std::string ReadLocalTextureVersion(const std::filesystem::path& rootDir);
 
+// Reads local comic pack version from rootDir/texture2d/image/comic/comic_version.txt.
+[[nodiscard]] std::string ReadLocalComicVersion(const std::filesystem::path& rootDir);
+
 // Parses a GitHub-style release JSON payload (including mirror APIs).
 // Prefers an asset matching preferredAssetName (case-insensitive) when provided,
 // falling back to the first .zip asset.
@@ -100,6 +107,9 @@ struct UpdateStatusSnapshot {
 // Parses a GitHub-style texture release JSON payload.
 // Prefers an asset named texture2d.zip (case-insensitive), falling back to the first .zip asset.
 [[nodiscard]] TextureReleaseInfo ParseTextureReleaseJson(std::string_view jsonText);
+
+// Parses a GitHub-style comic pack release JSON payload (texture2d-comic.zip).
+[[nodiscard]] TextureReleaseInfo ParseComicReleaseJson(std::string_view jsonText);
 
 // Recursively locates the directory containing texture_version.txt, preferring one named texture2d.
 [[nodiscard]] std::filesystem::path FindTextureSourceDir(const std::filesystem::path& extractedDir);
@@ -126,6 +136,14 @@ struct UpdateStatusSnapshot {
     std::stop_token stopToken = {}
 );
 
+// Extracts, verifies, and atomically installs a comic pack ZIP into rootDir/texture2d/image/comic/.
+[[nodiscard]] TextureInstallResult InstallComicArchiveFromFile(
+    const std::filesystem::path& zipPath,
+    const std::filesystem::path& rootDir,
+    std::string_view expectedVersion = {},
+    std::stop_token stopToken = {}
+);
+
 // Initializes updater state with plugin root directory, optional fallback base URL, and texture API URL.
 void Initialize(
     const std::filesystem::path& rootDir,
@@ -144,6 +162,9 @@ bool CheckForUpdateAsync(bool manual);
 // Queries remote texture API JSON and prompts user via host confirm dialog when missing or outdated.
 // Returns true when a check worker was started, or false if already busy / awaiting confirm.
 bool CheckForTextureUpdateAsync(bool manual);
+
+// Queries the comic pack API and prompts the user when missing or outdated.
+bool CheckForComicUpdateAsync(bool manual);
 
 // Checks translation data first, then chains into texture pack check without colliding confirm dialogs.
 void CheckForUpdatesOnStartupAsync();

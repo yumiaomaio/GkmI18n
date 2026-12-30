@@ -36,6 +36,11 @@ std::filesystem::path MakeTempDir(const char* name) {
     return dir;
 }
 
+void WriteFilePlain(const std::filesystem::path& path, const std::string& content) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << content;
+}
+
 void TestTabsAndDefaults() {
     using namespace GkmLocalization::Config;
     ResetToDefaults();
@@ -53,8 +58,9 @@ void TestTabsAndDefaults() {
     CHECK(BubbleCostume());
     CHECK(BubbleSchedule());
     CHECK(BubbleLogin());
+    CHECK(!EnableComicTextures());
     CHECK(GetFallbackDataUrl().empty());
-    CHECK(GetTextureApiUrl() == "https://texture.gakumas.cn/api/gkms_texture_data");
+    CHECK(GetTextureApiUrl() == "https://texture.gakumas.cn/api/gkms_texture_base");
 
     CHECK(GetTabCount() == 2);
     GkmPluginTabDef tab{};
@@ -70,7 +76,7 @@ void TestTabsAndDefaults() {
     CHECK(GetTabDef(0, nullptr) == GKM_PLUGIN_INVALID_ARGUMENT);
 
     const uint32_t count = GetSettingCount();
-    CHECK(count == 16);
+    CHECK(count == 17);
 
     uint32_t boolCount = 0;
     uint32_t stringCount = 0;
@@ -93,6 +99,9 @@ void TestTabsAndDefaults() {
             } else if (id == "bubble_subtitles") {
                 CHECK(def.tabIndex == 0);
                 CHECK(def.dependsOn != nullptr && std::string(def.dependsOn) == "enabled");
+            } else if (id == "enable_comic_textures") {
+                CHECK(def.tabIndex == 0);
+                CHECK(def.dependsOn != nullptr && std::string(def.dependsOn) == "replace_texture");
             } else if (id.starts_with("bubble_")) {
                 CHECK(def.tabIndex == 0);
                 CHECK(def.dependsOn != nullptr && std::string(def.dependsOn) == "bubble_subtitles");
@@ -109,7 +118,7 @@ void TestTabsAndDefaults() {
             CHECK(false);
         }
     }
-    CHECK(boolCount == 14);
+    CHECK(boolCount == 15);
     CHECK(stringCount == 2);
 
     GkmPluginSettingDef outOfRange{};
@@ -149,7 +158,10 @@ void TestAbiSetGetAndValidation() {
 
     char buf[256]{};
     CHECK(GetStringValue("texture_api_url", buf, sizeof(buf)) == GKM_PLUGIN_OK);
-    CHECK(std::string(buf) == "https://texture.gakumas.cn/api/gkms_texture_data");
+    CHECK(std::string(buf) == "https://texture.gakumas.cn/api/gkms_texture_base");
+    // Legacy combined feed URLs migrate to the split base feed.
+    CHECK(SetStringValue("texture_api_url", "https://texture.gakumas.cn/api/gkms_texture_data") == GKM_PLUGIN_OK);
+    CHECK(GetTextureApiUrl() == "https://texture.gakumas.cn/api/gkms_texture_base");
 
     CHECK(SetStringValue("fallback_data_url", "https://mirror.example.com/data/") == GKM_PLUGIN_OK);
     CHECK(GetStringValue("fallback_data_url", buf, sizeof(buf)) == GKM_PLUGIN_OK);
@@ -196,7 +208,7 @@ void TestPersistenceAndStringUrls() {
     ResetToDefaults();
     CHECK(IsEnabled());
     CHECK(GetFallbackDataUrl().empty());
-    CHECK(GetTextureApiUrl() == "https://texture.gakumas.cn/api/gkms_texture_data");
+    CHECK(GetTextureApiUrl() == "https://texture.gakumas.cn/api/gkms_texture_base");
 
     CHECK(LoadFromFile(path));
     CHECK(!IsEnabled());
@@ -213,7 +225,31 @@ void TestPersistenceAndStringUrls() {
     CHECK(!LoadFromFile(path));
     CHECK(IsEnabled());
     CHECK(GetFallbackDataUrl().empty());
-    CHECK(GetTextureApiUrl() == "https://texture.gakumas.cn/api/gkms_texture_data");
+    CHECK(GetTextureApiUrl() == "https://texture.gakumas.cn/api/gkms_texture_base");
+}
+
+void TestComicMigration() {
+    using namespace GkmLocalization::Config;
+    const auto dir = MakeTempDir("config_comic_migration");
+    const auto path = dir / "config.json";
+
+    ResetToDefaults();
+    MigrateComicTextureDefault(true);
+    CHECK(EnableComicTextures());
+
+    // A config that never stored the comic key keeps the legacy comics enabled.
+    WriteFilePlain(path, R"({"enabled":true,"replace_texture":true})");
+    CHECK(LoadFromFile(path));
+    CHECK(!EnableComicTextures());
+    MigrateComicTextureDefault(true);
+    CHECK(EnableComicTextures());
+
+    // An explicit stored choice is never overridden.
+    WriteFilePlain(path, R"({"enable_comic_textures":false})");
+    CHECK(LoadFromFile(path));
+    CHECK(!EnableComicTextures());
+    MigrateComicTextureDefault(true);
+    CHECK(!EnableComicTextures());
 }
 
 } // namespace
@@ -222,6 +258,7 @@ int main() {
     TestTabsAndDefaults();
     TestAbiSetGetAndValidation();
     TestPersistenceAndStringUrls();
+    TestComicMigration();
     std::cout << "loc_unit_config PASS\n";
     return 0;
 }

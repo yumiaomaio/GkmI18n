@@ -891,6 +891,24 @@ struct FakeRuntime::Impl {
         }
     }
 
+    static void ApiFieldSetValue(Il2CppObject* obj, FieldInfo* field, void* value) {
+        Impl* self = Active();
+        if (!self || !field || !value) {
+            return;
+        }
+        std::scoped_lock lock(self->mutex);
+        if (field->isStatic) {
+            if (!field->staticStorage.empty()) {
+                std::memcpy(field->staticStorage.data(), value, field->size);
+            }
+            return;
+        }
+        if (!obj) {
+            return;
+        }
+        std::memcpy(reinterpret_cast<uint8_t*>(obj) + field->offset, value, field->size);
+    }
+
     static void ApiFieldStaticSetValue(FieldInfo* field, void* value) {
         Impl* self = Active();
         if (!self || !field || !value) {
@@ -1362,6 +1380,7 @@ struct FakeRuntime::Impl {
         apiTable.field_get_flags = &ApiFieldGetFlags;
         apiTable.field_get_offset = &ApiFieldGetOffset;
         apiTable.field_get_value = &ApiFieldGetValue;
+        apiTable.field_set_value = &ApiFieldSetValue;
         apiTable.field_static_get_value = &ApiFieldStaticGetValue;
         apiTable.field_static_set_value = &ApiFieldStaticSetValue;
 

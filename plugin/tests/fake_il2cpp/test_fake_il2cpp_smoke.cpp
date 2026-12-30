@@ -207,6 +207,12 @@ void TestFieldsAndVirtualMethodsAndInvoke() {
     int32_t readCount = 0;
     api.field_get_value(subObj, countField, &readCount);
     CHECK(readCount == 5);
+    int32_t updatedCount = 9;
+    CHECK(api.field_set_value != nullptr);
+    api.field_set_value(subObj, countField, &updatedCount);
+    CHECK(rt.ReadField<int32_t>(subObj, "m_count") == 9);
+    api.field_set_value(subObj, countField, &initialCount);
+    CHECK(rt.ReadField<int32_t>(subObj, "m_count") == 5);
 
     int deltaArg = 3;
     void* invokeParams[1]{&deltaArg};

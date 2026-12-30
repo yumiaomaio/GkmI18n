@@ -64,6 +64,10 @@ std::mutex textureMutex;
 std::filesystem::path textureRootDir;
 CachedTextureMethods methods{};
 std::atomic<uint32_t> replacedTextureCount{0};
+std::atomic<uint64_t> refreshRevision{0};
+uint64_t appliedRefreshRevision = 0;
+
+void ApplyPendingRefresh() noexcept;
 
 std::unordered_map<std::string, Il2CppGcHandle> loadedTextureHandles;
 // LOCAL PATCH: Separate scannedRoots set prevents re-scanning empty directories on every call.
@@ -356,6 +360,7 @@ std::vector<std::filesystem::path> FindCandidates(std::string_view textureName) 
         return candidates;
     }
 
+    ApplyPendingRefresh();
     std::filesystem::path root;
     {
         std::scoped_lock lock(textureMutex);
@@ -367,7 +372,19 @@ std::vector<std::filesystem::path> FindCandidates(std::string_view textureName) 
 
     const std::filesystem::path assetPath(TextUtil::Utf8ToWide(textureName));
     const std::string fileName(BaseNameUtf8(textureName));
-    const std::filesystem::path basePath = root / CategoryDirName(GetTextureCategory(fileName));
+    const std::string lowerName = TextUtil::AsciiToLower(fileName);
+    const bool four = lowerName.starts_with("img_general_comic4_");
+    const bool one = !four && lowerName.starts_with("img_general_comic_");
+    std::filesystem::path basePath;
+    if (four || one) {
+        if (!Config::EnableComicTextures()) {
+            return candidates;
+        }
+        basePath = root / "image" / "comic" / (four ? "4ko" : "1ko");
+    } else {
+        basePath = root / CategoryDirName(GetTextureCategory(fileName));
+    }
+
 
     AddCandidate(candidates, basePath / assetPath);
     if (assetPath.has_parent_path()) {
@@ -468,6 +485,7 @@ void* ReplaceTextureByObjectName(void* texture) {
     if (!texture || !Config::IsEnabled() || !Config::ReplaceTexture()) {
         return texture;
     }
+    ApplyPendingRefresh();
     if (!IsTexture2D(texture) || !methods.objectGetName || !Il2Cpp::MethodPointer(methods.objectGetName)) {
         return texture;
     }
@@ -479,6 +497,15 @@ void* ReplaceTextureByObjectName(void* texture) {
     const std::string textureName = Il2Cpp::ManagedStringToUtf8(nameObj);
     if (textureName.empty()) {
         return texture;
+    }
+    {
+        const std::string lowerName = TextUtil::AsciiToLower(BaseNameUtf8(textureName));
+        const bool comic = lowerName.starts_with("img_general_comic_") ||
+            lowerName.starts_with("img_general_comic4_");
+        // Do not poison the miss cache while comic replacement is disabled.
+        if (comic && !Config::EnableComicTextures()) {
+            return texture;
+        }
     }
 
     {
@@ -511,6 +538,33 @@ void CanvasRenderer_SetTexture_Hook(void* self, void* texture, const MethodInfo*
         effectiveTexture = texture;
     }
     canvasRendererSetTextureOrig(self, effectiveTexture, method);
+}
+
+void ReleaseCachesLocked() noexcept {
+    for (auto& [key, handle] : loadedTextureHandles) {
+        (void)key;
+        ReleaseHandle(handle);
+    }
+    loadedTextureHandles.clear();
+    replacedTextureCount.store(0, std::memory_order_relaxed);
+    scannedRoots.clear();
+    recursiveTexturePathIndex.clear();
+    missedTextureNames.clear();
+}
+
+void ApplyPendingRefresh() noexcept {
+    const uint64_t revision = refreshRevision.load(std::memory_order_acquire);
+    if (revision == 0) {
+        return;
+    }
+    {
+        std::scoped_lock lock(textureMutex);
+        if (appliedRefreshRevision == revision) {
+            return;
+        }
+        appliedRefreshRevision = revision;
+        ReleaseCachesLocked();
+    }
 }
 
 } // namespace
@@ -562,30 +616,20 @@ uint32_t GetReplacedTextureCount() noexcept {
 
 void ClearCaches() noexcept {
     std::scoped_lock lock(textureMutex);
-    for (auto& [key, handle] : loadedTextureHandles) {
-        (void)key;
-        ReleaseHandle(handle);
-    }
-    loadedTextureHandles.clear();
-    replacedTextureCount.store(0, std::memory_order_relaxed);
-    scannedRoots.clear();
-    recursiveTexturePathIndex.clear();
-    missedTextureNames.clear();
+    appliedRefreshRevision = refreshRevision.load(std::memory_order_acquire);
+    ReleaseCachesLocked();
+}
+
+void RequestRefresh() noexcept {
+    refreshRevision.fetch_add(1, std::memory_order_release);
 }
 
 void Reset() noexcept {
     canvasRendererSetTextureOrig = nullptr;
     methods = {};
     std::scoped_lock lock(textureMutex);
-    for (auto& [key, handle] : loadedTextureHandles) {
-        (void)key;
-        ReleaseHandle(handle);
-    }
-    loadedTextureHandles.clear();
-    replacedTextureCount.store(0, std::memory_order_relaxed);
-    scannedRoots.clear();
-    recursiveTexturePathIndex.clear();
-    missedTextureNames.clear();
+    appliedRefreshRevision = refreshRevision.load(std::memory_order_acquire);
+    ReleaseCachesLocked();
 }
 
 } // namespace GkmLocalization::MirrorHooks::Texture

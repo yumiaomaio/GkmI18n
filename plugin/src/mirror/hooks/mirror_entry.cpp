@@ -1,6 +1,6 @@
 /**
  * @file mirror_entry.cpp
- * @brief Registers core and v3.6.5 mirror hook lifecycle callbacks into the shell.
+ * @brief Registers core and v3.6.6 mirror hook lifecycle callbacks into the shell.
  *
  * Key Mechanisms:
  * - Wires EngineLog and TextDictionary->MasterLocal predicate before installing hooks.
@@ -108,7 +108,7 @@ bool ReloadMirror() {
     Font::SetLocalFilesDir(localFilesDir);
     Font::ResetBackoff();
     Texture::SetRootDirs(rootDir, localFilesDir);
-    Texture::ClearCaches();
+    Texture::RequestRefresh();
 
     State::LoadAllDictionaries(rootDir, localFilesDir);
 #if GKM_HAS_DESCRIPTION_HOOKS
@@ -135,8 +135,9 @@ void OnAdvStopMirror(void* advEngine) {
 }
 
 void OnTextureDataUpdatedMirror() {
+    // Update workers may not touch Unity handles; retire caches on the game thread.
     Texture::SetRootDirs(Runtime::GetRootDir(), Runtime::GetLocalFilesDir());
-    Texture::ClearCaches();
+    Texture::RequestRefresh();
 }
 
 MirrorEntry::MirrorStats GetStatsMirror() {

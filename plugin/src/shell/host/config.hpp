@@ -24,6 +24,7 @@ enum class Flag : uint32_t {
     BubbleCostume = 1u << 11,
     BubbleSchedule = 1u << 12,
     BubbleLogin = 1u << 13,
+    EnableComicTextures = 1u << 14,
 };
 
 // Lock-free hot-path flag read (relaxed atomic load, zero mutex contention).
@@ -44,6 +45,7 @@ enum class Flag : uint32_t {
 [[nodiscard]] inline bool BubbleCostume() noexcept { return IsFlagSet(Flag::BubbleCostume); }
 [[nodiscard]] inline bool BubbleSchedule() noexcept { return IsFlagSet(Flag::BubbleSchedule); }
 [[nodiscard]] inline bool BubbleLogin() noexcept { return IsFlagSet(Flag::BubbleLogin); }
+[[nodiscard]] inline bool EnableComicTextures() noexcept { return IsFlagSet(Flag::EnableComicTextures); }
 
 void ResetToDefaults() noexcept;
 
@@ -55,6 +57,9 @@ void SetFallbackDataUrl(std::string_view url);
 
 [[nodiscard]] std::string GetTextureApiUrl();
 void SetTextureApiUrl(std::string_view url);
+
+// Old installs upgrading from the combined texture feed get comics enabled once.
+void MigrateComicTextureDefault(bool comicsPresent) noexcept;
 
 [[nodiscard]] uint32_t GetTabCount() noexcept;
 [[nodiscard]] int32_t GetTabDef(uint32_t index, GkmPluginTabDef* outDef) noexcept;

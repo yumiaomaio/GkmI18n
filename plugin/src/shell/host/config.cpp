@@ -26,7 +26,7 @@ namespace GkmLocalization::Config {
 namespace {
 
 constexpr const char* kDefaultFallbackDataUrl = "";
-constexpr const char* kDefaultTextureApiUrl = "https://texture.gakumas.cn/api/gkms_texture_data";
+constexpr const char* kDefaultTextureApiUrl = "https://texture.gakumas.cn/api/gkms_texture_base";
 constexpr size_t kMaxStringSettingLength = 2048;
 
 struct TabMeta {
@@ -64,7 +64,7 @@ struct BoolSettingMeta {
     const char* descEn;
 };
 
-constexpr std::array<BoolSettingMeta, 14> kBoolSettings{{
+constexpr std::array<BoolSettingMeta, 15> kBoolSettings{{
     {
         .id = "enabled",
         .flag = Flag::Enabled,
@@ -100,6 +100,18 @@ constexpr std::array<BoolSettingMeta, 14> kBoolSettings{{
         .titleEn = "Replace Texture",
         .descZh = "启用本地化 UI 图片与贴图替换。",
         .descEn = "Enable replacement of localized UI textures and sprites.",
+    },
+    {
+        .id = "enable_comic_textures",
+        .flag = Flag::EnableComicTextures,
+        .defaultValue = false,
+        .abiFlags = GKM_PLUGIN_SETTING_FLAG_NONE,
+        .tabIndex = 0,
+        .dependsOn = "replace_texture",
+        .titleZh = "漫画贴图",
+        .titleEn = "Comic Textures",
+        .descZh = "启用独立漫画包（texture2d/image/comic）的贴图替换；关闭后保留漫画文件但不替换。",
+        .descEn = "Enable replacement from the separate comic pack (texture2d/image/comic); files are kept when disabled.",
     },
     {
         .id = "use_master_trans",
@@ -294,6 +306,29 @@ std::atomic<uint32_t> flags{ComputeDefaultFlags()};
 std::mutex stringMutex;
 std::string fallbackDataUrl{kDefaultFallbackDataUrl};
 std::string textureApiUrl{kDefaultTextureApiUrl};
+bool comicSettingSpecified = false;
+
+std::string NormalizeTextureApiUrl(std::string value) {
+    const auto start = value.find_first_not_of(" \r\n\t");
+    if (start == std::string::npos) {
+        return kDefaultTextureApiUrl;
+    }
+    value.erase(0, start);
+    value.erase(value.find_last_not_of(" \r\n\t") + 1);
+    auto key = value;
+    while (key.ends_with('/')) {
+        key.pop_back();
+    }
+    if (key == "http://texture.gakumas.cn/api/gkms_texture_data" ||
+        key == "https://texture.gakumas.cn/api/gkms_texture_data" ||
+        key == "http://texture.gakumas.cn/api/gkms_texture_base" ||
+        key == "https://github.com/chihya72/gkms_texture_data" ||
+        key == "https://api.github.com/repos/chihya72/gkms_texture_data/releases" ||
+        key == "https://api.github.com/repos/chihya72/gkms_texture_data/releases/latest") {
+        return kDefaultTextureApiUrl;
+    }
+    return value;
+}
 
 const BoolSettingMeta* FindBoolMetaById(std::string_view id) noexcept {
     for (const auto& meta : kBoolSettings) {
@@ -344,6 +379,7 @@ uint32_t GetFlagsSnapshot() noexcept {
 
 void ResetToDefaults() noexcept {
     flags.store(ComputeDefaultFlags(), std::memory_order_relaxed);
+    comicSettingSpecified = false;
     std::scoped_lock lock(stringMutex);
     fallbackDataUrl = kDefaultFallbackDataUrl;
     textureApiUrl = kDefaultTextureApiUrl;
@@ -392,6 +428,7 @@ bool LoadFromFile(const std::filesystem::path& path) {
         }
     }
     flags.store(nextFlags, std::memory_order_relaxed);
+    comicSettingSpecified = json.contains("enable_comic_textures");
 
     std::scoped_lock lock(stringMutex);
     for (const auto& meta : kStringSettings) {
@@ -399,6 +436,7 @@ bool LoadFromFile(const std::filesystem::path& path) {
             SelectStringSlot(meta.key) = it->get<std::string>();
         }
     }
+    textureApiUrl = NormalizeTextureApiUrl(textureApiUrl);
     return true;
 }
 
@@ -477,7 +515,14 @@ std::string GetTextureApiUrl() {
 
 void SetTextureApiUrl(std::string_view url) {
     std::scoped_lock lock(stringMutex);
-    textureApiUrl.assign(url);
+    textureApiUrl = NormalizeTextureApiUrl(std::string(url));
+}
+
+void MigrateComicTextureDefault(bool comicsPresent) noexcept {
+    if (comicsPresent && !comicSettingSpecified) {
+        ApplyFlagBit(Flag::EnableComicTextures, true);
+    }
+    comicSettingSpecified = true;
 }
 
 uint32_t GetTabCount() noexcept {
@@ -652,7 +697,11 @@ int32_t SetStringValue(const char* id, const char* utf8Value) noexcept {
     }
 
     std::scoped_lock lock(stringMutex);
-    SelectStringSlot(meta->key).assign(view);
+    if (meta->key == StringSettingKey::TextureApiUrl) {
+        textureApiUrl = NormalizeTextureApiUrl(std::string(view));
+    } else {
+        SelectStringSlot(meta->key).assign(view);
+    }
     return GKM_PLUGIN_OK;
 }
 

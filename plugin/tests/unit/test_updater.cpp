@@ -303,6 +303,8 @@ void TestInstallTextureArchiveAndCallback() {
     CHECK(!std::filesystem::exists(root / "update-staging-texture"));
 
     // Upgrade swaps live directory and cleans up temporary previous-texture2d/ backup on success.
+    WriteFile(root / "texture2d" / "image" / "comic" / "4ko" / "img_general_comic4_0001.png", "COMIC_KEEP");
+    WriteFile(root / "texture2d" / "image" / "comic" / "comic_version.txt", "1.0.2");
     const auto zipV2 = zips / "tex_v2.zip";
     CreateZip(zipV2, {
         {"texture_version.txt", "v2.0.0"},
@@ -313,6 +315,9 @@ void TestInstallTextureArchiveAndCallback() {
     CHECK(r2.version == "v2.0.0");
     CHECK(callbackCalls.load() == 2);
     CHECK(ReadFile(root / "texture2d" / "image" / "img_logo.png") == "PNG_V2");
+    // A base pack never owns image/comic; existing comics must survive the swap.
+    CHECK(ReadFile(root / "texture2d" / "image" / "comic" / "4ko" / "img_general_comic4_0001.png") == "COMIC_KEEP");
+    CHECK(ReadLocalComicVersion(root) == "1.0.2");
     CHECK(!std::filesystem::exists(root / "previous-texture2d"));
 
     // Version mismatch must fail without clobbering existing texture2d/.
@@ -346,6 +351,79 @@ void TestInstallTextureArchiveAndCallback() {
     Shutdown();
 }
 
+void TestComicPackParserAndInstall() {
+    using namespace GkmLocalization::Data::Updater;
+
+    // Comic release prefers texture2d-comic.zip even when other ZIP assets are listed first.
+    {
+        const std::string json = R"({
+            "tag_name": "1.0.2",
+            "body": "Comic pack",
+            "assets": [
+                {"name": "texture2d.zip", "browser_download_url": "https://cdn.example.com/texture2d.zip"},
+                {"name": "texture2d-comic.zip", "browser_download_url": "https://cdn.example.com/texture2d-comic.zip"}
+            ]
+        })";
+        const TextureReleaseInfo info = ParseComicReleaseJson(json);
+        CHECK(info.valid);
+        CHECK(info.tagName == "1.0.2");
+        CHECK(info.assetName == "texture2d-comic.zip");
+        CHECK(info.downloadUrl == "https://cdn.example.com/texture2d-comic.zip");
+    }
+
+    const auto root = MakeTempDir("updater_comic_install");
+    const auto zips = MakeTempDir("updater_comic_zips");
+    std::atomic<int> callbackCalls{0};
+    Initialize(root);
+    SetTextureUpdatedCallback([&] { ++callbackCalls; });
+
+    WriteFile(root / "texture2d" / "texture_version.txt", "1.0.18");
+    WriteFile(root / "texture2d" / "image" / "img_logo.png", "BASE_PNG");
+    WriteFile(root / "texture2d" / "image" / "comic" / "1ko" / "img_general_comic_0001.png", "OLD_COMIC");
+    CHECK(ReadLocalComicVersion(root) == "legacy");
+
+    const auto comicZip = zips / "texture2d-comic.zip";
+    CreateZip(comicZip, {
+        {"texture2d-comic/comic_version.txt", "1.0.2\n"},
+        {"texture2d-comic/image/comic/1ko/img_general_comic_0001.png", "NEW_1KO"},
+        {"texture2d-comic/image/comic/4ko/img_general_comic4_0001.png", "NEW_4KO"},
+        {"texture2d-comic/image/comic/4ko/img_general_comic4_0001-thumb.png", "NEW_THUMB"},
+    });
+    const TextureInstallResult installed = InstallComicArchiveFromFile(comicZip, root, "1.0.2");
+    CHECK(installed.installed);
+    CHECK(installed.version == "1.0.2");
+    CHECK(callbackCalls.load() == 1);
+    CHECK(ReadLocalComicVersion(root) == "1.0.2");
+    CHECK(ReadFile(root / "texture2d" / "image" / "comic" / "1ko" / "img_general_comic_0001.png") == "NEW_1KO");
+    CHECK(ReadFile(root / "texture2d" / "image" / "comic" / "4ko" / "img_general_comic4_0001-thumb.png") == "NEW_THUMB");
+    // Comic install must leave the base texture pack untouched.
+    CHECK(ReadFile(root / "texture2d" / "image" / "img_logo.png") == "BASE_PNG");
+    CHECK(ReadLocalTextureVersion(root) == "1.0.18");
+
+    // Version mismatch must fail without replacing the live comic directory.
+    const auto mismatchZip = zips / "comic_mismatch.zip";
+    CreateZip(mismatchZip, {
+        {"texture2d-comic/comic_version.txt", "9.9.9"},
+        {"texture2d-comic/image/comic/1ko/img_general_comic_0002.png", "BAD"},
+    });
+    const TextureInstallResult mismatch = InstallComicArchiveFromFile(mismatchZip, root, "1.0.3");
+    CHECK(!mismatch.installed);
+    CHECK(callbackCalls.load() == 1);
+    CHECK(ReadLocalComicVersion(root) == "1.0.2");
+    CHECK(ReadFile(root / "texture2d" / "image" / "comic" / "1ko" / "img_general_comic_0001.png") == "NEW_1KO");
+
+    // Missing comic payload directories must be rejected.
+    const auto badZip = zips / "comic_bad.zip";
+    CreateZip(badZip, {
+        {"texture2d-comic/comic_version.txt", "1.0.3"},
+        {"texture2d-comic/image/comic/other/readme.txt", "nope"},
+    });
+    CHECK(!InstallComicArchiveFromFile(badZip, root, "1.0.3").installed);
+    CHECK(ReadLocalComicVersion(root) == "1.0.2");
+
+    Shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -355,6 +433,7 @@ int main() {
     TestParseTextureReleaseJson();
     TestFindTextureSourceDir();
     TestInstallTextureArchiveAndCallback();
+    TestComicPackParserAndInstall();
     std::cout << "loc_unit_updater PASS\n";
     return 0;
 }
